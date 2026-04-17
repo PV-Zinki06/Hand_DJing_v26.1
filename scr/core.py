@@ -19,6 +19,7 @@ from PySide6 import QtCore, QtGui
 # --- Global State Variables ---
 current_speed1 = current_speed2 = 1.0
 current_volume1 = current_volume2 = 1.0
+current_valid = False
 smoothed_speed1 = smoothed_speed2 = 1.0
 smoothed_volume1 = smoothed_volume2 = 1.0
 alpha_speed = 0.1
@@ -100,9 +101,21 @@ def get_audio_state():
             'volume1': current_volume1,
             'volume2': current_volume2,
             'speed1': current_speed1,
-            'speed2': current_speed2
+            'speed2': current_speed2,
+            'valid': current_valid
         }
 
+
+
+# --- Game Triggers ---
+perfect_trigger = False
+perfect_timer = 0
+
+def trigger_perfect_effect():
+    global perfect_trigger, perfect_timer
+    with lock:
+        perfect_trigger = True
+        perfect_timer = 20
 
 # --- Video Processing Thread ---
 class VideoThread(QtCore.QThread):
@@ -203,6 +216,37 @@ class VideoThread(QtCore.QThread):
         cv2.line(frame, (x, y - radius), (x, y + radius), color, 2, cv2.LINE_AA)
         cv2.circle(frame, (x, y), int(radius/2), (255, 255, 255), -1, cv2.LINE_AA)
 
+    def _draw_perfect_effect(self, frame, w, h):
+        """Draw the one-shot PERFECT overlay requested by the UI mission logic."""
+        global perfect_trigger, perfect_timer
+
+        with lock:
+            if not perfect_trigger:
+                return
+
+            perfect_timer -= 1
+            timer = perfect_timer
+            if perfect_timer <= 0:
+                perfect_trigger = False
+
+        alpha = max(0.0, timer / 20.0)
+        overlay = frame.copy()
+        cv2.rectangle(overlay, (0, 0), (w, h), (255, 255, 255), -1)
+        cv2.addWeighted(overlay, alpha * 0.4, frame, 1.0, 0, frame)
+
+        text = "PERFECT!"
+        font = cv2.FONT_HERSHEY_DUPLEX
+        scale = 2.0 + (1.0 - alpha) * 0.5
+        text_size = cv2.getTextSize(text, font, scale, 4)[0]
+        cx = (w - text_size[0]) // 2
+        cy = h // 2
+
+        cv2.putText(frame, text, (cx, cy), font, scale, (109, 42, 255), 8, cv2.LINE_AA)
+        cv2.putText(frame, text, (cx, cy), font, scale, (255, 229, 0), 3, cv2.LINE_AA)
+
+        if timer == 19:
+            self._spawn_particles(w // 2, h // 2, 80, 0.8)
+
     def draw_enhanced_overlay(self, frame, left, right, w, h, valid):
         """Playful overlay: rainbow bubbles + glowy fingertips."""
         # Always advance particles so they keep rising even if a hand drops out
@@ -211,6 +255,7 @@ class VideoThread(QtCore.QThread):
 
         if not valid or len(left) < 9 or len(right) < 9:
             self._draw_particles(frame)
+            self._draw_perfect_effect(frame, w, h)
             self._draw_warning_panel(frame, w, h)
             return
 
@@ -256,6 +301,7 @@ class VideoThread(QtCore.QThread):
             self._spawn_particles(rx1, ry1, max(1, spawn_r // 2), self._hue_phase + 0.6)
 
         self._draw_particles(frame)
+        self._draw_perfect_effect(frame, w, h)
 
     def _draw_warning_panel(self, frame, w, h):
         """Cyber HUD warning panel."""
@@ -274,14 +320,12 @@ class VideoThread(QtCore.QThread):
         cv2.line(frame, (px-10, py), (px+10, py), (0, 229, 255), 2)
         cv2.line(frame, (px+panel_w-10, py+panel_h), (px+panel_w+10, py+panel_h), (0, 229, 255), 2)
 
-        cv2.putText(frame, "카메라가 양손을 놓쳤어요!", (px + 30, py + 40),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 42, 109), 2, cv2.LINE_AA)
-        cv2.putText(frame, "두 손을 화면에 다시 보여주세요!", (px + 30, py + 75),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 229, 255), 1, cv2.LINE_AA)
+
 
     def run(self):
         global current_speed1, current_speed2, current_volume1, current_volume2
         global smoothed_speed1, smoothed_speed2, smoothed_volume1, smoothed_volume2
+        global current_valid
 
         # Distance clip criteria (lower/upper bounds): prevent noise from too close/far
         SPEED_MIN, SPEED_MAX = 50, 300
@@ -328,37 +372,32 @@ class VideoThread(QtCore.QThread):
                     rx1, ry1 = int(right_hand[4].x * w), int(right_hand[4].y * h) # Right thumb
                     rx2, ry2 = int(right_hand[8].x * w), int(right_hand[8].y * h) # Right index
 
-                    # For volume: each hand's thumb-index distance
+                    # For scale-invariant gesture, measure palm size
+                    palm_l = np.linalg.norm([left_hand[0].x*w - left_hand[9].x*w, left_hand[0].y*h - left_hand[9].y*h])
+                    palm_r = np.linalg.norm([right_hand[0].x*w - right_hand[9].x*w, right_hand[0].y*h - right_hand[9].y*h])
+                    palm_l = max(palm_l, 10.0)
+                    palm_r = max(palm_r, 10.0)
+
+                    # For volume: ratio of thumb-index distance to palm size
                     dv1_raw = np.linalg.norm([lx2 - lx1, ly2 - ly1])
                     dv2_raw = np.linalg.norm([rx2 - rx1, ry2 - ry1])
-                    dv1 = np.clip(dv1_raw, VOL_MIN, VOL_MAX)
-                    dv2 = np.clip(dv2_raw, VOL_MIN, VOL_MAX)
+                    
+                    # Typical ratio: 0.2 (closed) ~ 1.0 (fully open)
+                    r_vol1 = np.clip((dv1_raw / palm_l - 0.2) / 0.8, 0.0, 1.0)
+                    r_vol2 = np.clip((dv2_raw / palm_r - 0.2) / 0.8, 0.0, 1.0)
+                    
+                    vol_target1 = r_vol1 * TARGET_MAX_VOLUME
+                    vol_target2 = r_vol2 * TARGET_MAX_VOLUME
 
-                    # Adaptive max update (preserve recent max, slowly decay)
-                    # If new value is larger, immediately reflect; otherwise slowly decrease
-                    if dv1_raw > self.adaptive_max1:
-                        self.adaptive_max1 = dv1_raw
+                    # For speed: ratio of inter-hand distance to average palm size
+                    avg_palm = (palm_l + palm_r) / 2.0
+                    ds1 = np.linalg.norm([rx1 - lx1, ry1 - ly1])
+                    if ds1 > 0:
+                        # Typical ratio: hands close = 0.5, hands wide apart = 4.0
+                        r_vel = np.clip((ds1 / avg_palm - 0.5) / 3.5, 0.0, 1.0)
+                        sp1 = sp2 = r_vel * 1.5 + 0.5  # 0.5x ~ 2.0x
                     else:
-                        self.adaptive_max1 = max(VOL_MIN + 1.0, self.adaptive_max1 * (1.0 - self.adapt_decay))
-                    if dv2_raw > self.adaptive_max2:
-                        self.adaptive_max2 = dv2_raw
-                    else:
-                        self.adaptive_max2 = max(VOL_MIN + 1.0, self.adaptive_max2 * (1.0 - self.adapt_decay))
-
-                    # Normalize current hand max gesture to 1.0 → extend to TARGET_MAX_VOLUME (=2.0)
-                    denom1 = max(1.0, (self.adaptive_max1 - VOL_MIN))
-                    denom2 = max(1.0, (self.adaptive_max2 - VOL_MIN))
-                    rs1 = np.clip((dv1 - VOL_MIN) / denom1, 0.0, 1.0)
-                    rs2 = np.clip((dv2 - VOL_MIN) / denom2, 0.0, 1.0)
-                    vol_target1 = rs1 * TARGET_MAX_VOLUME
-                    vol_target2 = rs2 * TARGET_MAX_VOLUME
-
-                    # For speed: inter-hand distance (thumb-thumb, index-index)
-                    ds1 = np.clip(np.linalg.norm([rx1 - lx1, ry1 - ly1]), SPEED_MIN, SPEED_MAX)
-                    ds2 = np.clip(np.linalg.norm([rx2 - lx2, ry2 - ly2]), SPEED_MIN, SPEED_MAX)
-                    rr1 = (ds1 - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)
-                    rr2 = (ds2 - SPEED_MIN) / (SPEED_MAX - SPEED_MIN)
-                    sp1, sp2 = rr1 * 1.5 + 0.5, rr2 * 1.5 + 0.5  # 0.5x ~ 2.0x
+                        sp1 = sp2 = 1.0
 
                     # Smoothing
                     smoothed_speed1 = alpha_speed * sp1 + (1 - alpha_speed) * smoothed_speed1
@@ -372,6 +411,7 @@ class VideoThread(QtCore.QThread):
                         current_speed2 = np.clip(smoothed_speed2, 0.05, 2.0)
                         current_volume1 = np.clip(smoothed_volume1, 0.0, TARGET_MAX_VOLUME)  # Max 2.0
                         current_volume2 = np.clip(smoothed_volume2, 0.0, TARGET_MAX_VOLUME)  # Max 2.0
+                        current_valid = True
 
                     valid = True
 
@@ -380,6 +420,7 @@ class VideoThread(QtCore.QThread):
                 with lock:
                     current_speed1 = current_speed2 = 1.0
                     current_volume1 = current_volume2 = 1.0
+                    current_valid = False
 
             # Draw enhanced overlay
             if left_hand is None or right_hand is None:

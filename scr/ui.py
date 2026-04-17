@@ -160,6 +160,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.frame_count = 0
         self.fps = 0.0
 
+        # Gaming State
+        self.score = 0
+        self.combo = 0
+        self.max_combo = 0
+        self.current_mission = None
+        self.mission_start = 0
+
         self.status_timer = QtCore.QTimer(self)
         self.status_timer.setInterval(250)
         self.status_timer.timeout.connect(self.refresh_status)
@@ -170,6 +177,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._build_picker_page()
         self._build_monitor_page()
+        self._build_result_page()
         self.apply_theme()
 
 
@@ -319,7 +327,23 @@ class MainWindow(QtWidgets.QMainWindow):
 
         # Right: gauges
         right = QtWidgets.QVBoxLayout()
-        right.setSpacing(18)
+        right.setSpacing(16)
+
+        # 게임 피드백 영역
+        score_row = QtWidgets.QHBoxLayout()
+        self.score_label = QtWidgets.QLabel("SCORE: 0")
+        self.score_label.setObjectName("ScoreLabel")
+        self.combo_label = QtWidgets.QLabel("COMBO: 0x")
+        self.combo_label.setObjectName("ComboLabel")
+        score_row.addWidget(self.score_label)
+        score_row.addWidget(self.combo_label)
+        right.addLayout(score_row)
+
+        self.mission_label = QtWidgets.QLabel("🎯 미션을 기다리는 중...")
+        self.mission_label.setObjectName("MissionLabel")
+        self.mission_label.setWordWrap(True)
+        self.mission_label.setAlignment(QtCore.Qt.AlignCenter)
+        right.addWidget(self.mission_label)
 
         vol_title = QtWidgets.QLabel("볼륨 다이얼")
         vol_title.setObjectName("PanelTitle")
@@ -364,6 +388,75 @@ class MainWindow(QtWidgets.QMainWindow):
         self.msg_idx = (self.msg_idx + 1) % len(ENCOURAGE_MESSAGES)
         self.message_label.setText(ENCOURAGE_MESSAGES[self.msg_idx])
 
+
+    # ---------- Page 3: Result ----------
+    def _build_result_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(40, 60, 40, 60)
+        lay.setSpacing(20)
+
+        title = QtWidgets.QLabel("🔥 스테이지 클리어 🔥")
+        title.setObjectName("BigTitle")
+        title.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(title)
+
+        self.result_score_label = QtWidgets.QLabel("최종 점수: 0")
+        self.result_score_label.setObjectName("ResultScore")
+        self.result_score_label.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(self.result_score_label)
+
+        self.result_rank_label = QtWidgets.QLabel("오늘의 랭크: 새싹 DJ 🌱")
+        self.result_rank_label.setObjectName("ResultRank")
+        self.result_rank_label.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(self.result_rank_label)
+
+        lay.addStretch(1)
+
+        btn_restart = QtWidgets.QPushButton("메인 메뉴로")
+        btn_restart.setObjectName("BtnRestart")
+        btn_restart.clicked.connect(self.go_home)
+        lay.addWidget(btn_restart, 0, QtCore.Qt.AlignHCenter)
+
+        self.stack.addWidget(page)
+
+    def go_home(self):
+        self.stack.setCurrentIndex(0)
+        self.showNormal()
+        self._pick_random() # reset selection
+
+    # ---------- Game Logic ----------
+    def _pick_new_mission(self):
+        import random
+        missions = [
+            {"msg": "🎯 콤보: 양손 볼륨을 최대로!!!", "type": "max_all"},
+            {"msg": "🎯 콤보: 빛의 속도로 양손을 벌려라!", "type": "fast_speed"},
+            {"msg": "🎯 콤보: 거북이처럼 천천히 좁혀라!", "type": "slow_speed"},
+            {"msg": "🎯 콤보: [왼손]만 크게 볼륨 UP!", "type": "left_only"},
+            {"msg": "🎯 콤보: [오른손]만 크게 볼륨 UP!", "type": "right_only"}
+        ]
+        self.current_mission = random.choice(missions)
+        self.mission_start = time.time()
+        self.mission_label.setText(self.current_mission["msg"])
+        self.mission_label.setStyleSheet("color: #00E5FF; border: 2px solid #00E5FF; background: rgba(0,229,255,0.1); padding: 14px; border-radius: 12px;")
+
+    def _check_mission(self, v1, v2, avg):
+        if not self.current_mission: return False
+        t = self.current_mission["type"]
+        success = False
+        if t == "max_all" and v1 > 1.8 and v2 > 1.8: success = True
+        elif t == "fast_speed" and avg > 1.6: success = True
+        elif t == "slow_speed" and avg < 0.8: success = True
+        elif t == "left_only" and v1 > 1.6 and v2 < 0.5: success = True
+        elif t == "right_only" and v2 > 1.6 and v1 < 0.5: success = True
+        return success
+
+    def _update_score_ui(self):
+        self.score_label.setText(f"SCORE: {self.score}")
+        self.combo_label.setText(f"COMBO: {self.combo}x")
+        if self.combo > self.max_combo:
+            self.max_combo = self.combo
+
     # ---------- Control ----------
     def start_control(self):
         if not all(self.selected):
@@ -387,16 +480,45 @@ class MainWindow(QtWidgets.QMainWindow):
         self.video_thread.start()
 
         self.session_sr = sr1
+        self.score = 0
+        self.combo = 0
+        self.max_combo = 0
+        self.current_mission = None
+        self._update_score_ui()
         self.stack.setCurrentIndex(1)
         self.showMaximized()
         self.session_active = True
         self.status_timer.start()
         self.encourage_timer.start()
         self.msg_idx = 0
-        self.message_label.setText("카메라에 양손을 보여주세요!")
+        self.message_label.setText("게임 시작! 양손을 카메라에 보여주세요!")
 
     @QtCore.Slot(QtGui.QImage)
     def update_frame(self, qimg):
+        state = core.get_audio_state()
+        if not state.get("valid", True):
+            painter = QtGui.QPainter(qimg)
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            
+            w, h = qimg.width(), qimg.height()
+            panel_w, panel_h = 440, 100
+            px, py = (w - panel_w) // 2, (h - panel_h) // 2
+            
+            font = painter.font()
+            font.setPointSize(28)
+            font.setBold(True)
+            painter.setFont(font)
+            
+            painter.setPen(QtGui.QColor(255, 42, 109))
+            painter.drawText(QtCore.QRectF(px, py-10, panel_w, panel_h), QtCore.Qt.AlignCenter, "손 인식이 안됨")
+            
+            font.setPointSize(18)
+            painter.setFont(font)
+            painter.setPen(QtGui.QColor(0, 229, 255))
+            painter.drawText(QtCore.QRectF(px, py+35, panel_w, panel_h), QtCore.Qt.AlignCenter, "두 손을 화면에 다시 보여주세요!")
+            
+            painter.end()
+
         self.video_label.setPixmap(QtGui.QPixmap.fromImage(qimg))
         now = time.time()
         if self.frame_tick is None:
@@ -418,8 +540,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.session_active = False
         self.status_timer.stop()
         self.encourage_timer.stop()
-        self.stack.setCurrentIndex(0)
-        self.showNormal()
+        
+        # 랭크 계산
+        rank = "새싹 DJ 🌱"
+        if self.score > 5000: rank = "전설의 우주 믹스 마스터 👑"
+        elif self.score > 2000: rank = "블랙홀 폭발 DJ 🚀"
+        elif self.score > 500: rank = "반짝반짝 은하계 DJ ✨"
+        
+        self.result_score_label.setText(f"최종 점수: {self.score} 점\n(최대 콤보: {self.max_combo} 번)")
+        self.result_rank_label.setText(f"오늘의 랭크:\n{rank}")
+        
+        self.stack.setCurrentIndex(2)
+        
         self.gauge_vol1.setValue(0.0)
         self.gauge_vol2.setValue(0.0)
         self.speed_label.setText("보통")
@@ -431,17 +563,60 @@ class MainWindow(QtWidgets.QMainWindow):
         if not self.session_active:
             return
         state = core.get_audio_state()
-        self.gauge_vol1.setValue(state["volume1"])
-        self.gauge_vol2.setValue(state["volume2"])
+        v1 = state["volume1"]
+        v2 = state["volume2"]
         avg = (state["speed1"] + state["speed2"]) / 2.0
-        if avg < 0.8:
-            self.speed_label.setText("천천히")
-        elif avg < 1.2:
-            self.speed_label.setText("보통")
-        elif avg < 1.6:
-            self.speed_label.setText("빠르게")
+        
+        self.gauge_vol1.setValue(v1)
+        self.gauge_vol2.setValue(v2)
+
+        # 다이나믹 게임 형식 콤보 피드백 생성
+        msg = ""
+        if v1 < 0.2 and v2 < 0.2:
+            msg = "볼륨을 높여요! 🔈"
+        elif v1 > 1.8 and v2 > 1.8:
+            if avg > 1.5: msg = "🔥 폭주 모드! MAX 스피드! 🔥"
+            elif avg < 0.8: msg = "💥 엄청난 묵직함! 더블 베이스!"
+            else: msg = "🔊 환상의 풀 사운드 콤보!"
+        elif v1 > 1.5 and v2 < 0.5: msg = "🎛️ [왼손] 단독 스크래치!"
+        elif v2 > 1.5 and v1 < 0.5: msg = "🎛️ [오른손] 파워 터치!"
         else:
-            self.speed_label.setText("빛의 속도 ⚡")
+            if avg < 0.8: msg = "🐢 느긋한 템포루프~"
+            elif avg < 1.3: msg = "🎶 완벽하게 매끄러운 믹싱!"
+            elif avg < 1.6: msg = "🚀 템포 상승 중! 달려요!"
+            else: msg = "⚡ 빛의 속도! OVERDRIVE!"
+        self.speed_label.setText(msg)
+
+        # 게임 미션 로직
+        import time
+        if self.current_mission is None:
+            self._pick_new_mission()
+        else:
+            elapsed = time.time() - self.mission_start
+            if self._check_mission(v1, v2, avg):
+                self.score += 100 + (self.combo * 20)
+                self.combo += 1
+                self._update_score_ui()
+                self.mission_label.setText("✨ PERFECT! 미션 성공! ✨")
+                self.mission_label.setStyleSheet("color: #FFFFFF; font-weight: 900; background: #FF2A6D; padding: 14px; border-radius: 12px; font-size: 20px;")
+                self.current_mission = None
+                
+                # Core 이벤트 트리거
+                try:
+                    core.trigger_perfect_effect()
+                except: pass
+                
+                QtCore.QTimer.singleShot(1500, self._pick_new_mission)
+            elif elapsed > 8.0:
+                # 미션 실패/시간초과
+                if self.combo > 0:
+                    self.mission_label.setText("💦 미션 실패... 콤보 초기화!")
+                    self.combo = 0
+                    self._update_score_ui()
+                self.current_mission = None
+                QtCore.QTimer.singleShot(1000, self._pick_new_mission)
+        
+
 
     # ---------- Theme ----------
     def apply_theme(self):
@@ -487,8 +662,52 @@ class MainWindow(QtWidgets.QMainWindow):
                 letter-spacing: 2px;
                 padding: 6px 4px 2px 4px;
             }
+            QLabel#ScoreLabel, QLabel#ComboLabel {
+                font-size: 22px;
+                font-weight: 900;
+                color: #FFFFFF;
+                padding: 10px 14px;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #D645FF, stop:1 #00E5FF);
+                border-radius: 12px;
+                text-align: center;
+            }
+            QLabel#MissionLabel {
+                font-size: 16px;
+                font-weight: 800;
+                color: #A0ABC0;
+                background: rgba(15, 15, 30, 0.8);
+                padding: 14px;
+                border-radius: 12px;
+                border: 1px dashed #B28DFF;
+            }
+            QLabel#ResultScore {
+                font-size: 36px;
+                font-weight: 900;
+                color: #00E5FF;
+            }
+            QLabel#ResultRank {
+                font-size: 42px;
+                font-weight: 900;
+                color: #FF2A6D;
+                background: rgba(255, 42, 109, 0.1);
+                padding: 30px;
+                border-radius: 20px;
+                border: 2px solid #FF2A6D;
+            }
+            QPushButton#BtnRestart {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00E5FF, stop:1 #B28DFF);
+                color: #0A0A14;
+                border: none;
+                border-radius: 20px;
+                padding: 18px 40px;
+                font-size: 24px;
+                font-weight: 900;
+            }
+            QPushButton#BtnRestart:hover {
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #33EEFF, stop:1 #C6A8FF);
+            }
             QLabel#SpeedBig {
-                font-size: 32px;
+                font-size: 26px;
                 font-weight: 900;
                 color: #FF2A6D;
                 padding: 22px;
