@@ -145,33 +145,43 @@ class VideoThread(QtCore.QThread):
         self._hue_phase = 0.0
 
     def _rainbow_bgr(self, t):
-        """t in [0,1] → BGR color from HSV hue ring."""
-        hsv = np.uint8([[[int((t % 1.0) * 179), 220, 255]]])
-        bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0][0]
-        return int(bgr[0]), int(bgr[1]), int(bgr[2])
+        """Return Cyberpunk neon colors (Cyan/Blue/Magenta/Purple) based on t."""
+        # Cyan: 0, 229, 255 -> BGR (255, 229, 0)
+        # Magenta: 255, 42, 109 -> BGR (109, 42, 255)
+        # We blend between them based on t
+        t_cycle = (np.sin(t * np.pi * 2) + 1) / 2.0
+        c1 = np.array([255, 229, 0])
+        c2 = np.array([109, 42, 255])
+        c = c1 * t_cycle + c2 * (1 - t_cycle)
+        return int(c[0]), int(c[1]), int(c[2])
 
     def _spawn_particles(self, x, y, count, base_hue):
+        # Spawn fast neon sparks
         for _ in range(count):
-            angle = self._particle_rng.uniform(-np.pi, 0.0)  # upward
-            speed = self._particle_rng.uniform(1.6, 3.6)
-            drift = self._particle_rng.uniform(-1.2, 1.2)
+            angle = self._particle_rng.uniform(-np.pi, 0.0)
+            speed = self._particle_rng.uniform(4.0, 10.0)
+            drift = self._particle_rng.uniform(-2.0, 2.0)
             self.particles.append({
-                "x": float(x) + self._particle_rng.uniform(-6, 6),
-                "y": float(y) + self._particle_rng.uniform(-4, 4),
+                "x": float(x) + self._particle_rng.uniform(-2, 2),
+                "y": float(y) + self._particle_rng.uniform(-2, 2),
+                "px": float(x),
+                "py": float(y),
                 "vx": float(np.cos(angle)) * drift,
-                "vy": -abs(float(np.sin(angle)) * speed) - 1.5,
+                "vy": -abs(float(np.sin(angle)) * speed) - 2.0,
                 "life": 1.0,
-                "size": int(self._particle_rng.integers(5, 11)),
-                "color": self._rainbow_bgr(base_hue + self._particle_rng.uniform(-0.08, 0.08)),
+                "size": int(self._particle_rng.integers(2, 5)),
+                "color": self._rainbow_bgr(base_hue + self._particle_rng.uniform(-0.1, 0.1)),
             })
 
     def _update_particles(self):
         for p in self.particles:
+            p["px"] = p["x"]
+            p["py"] = p["y"]
             p["x"] += p["vx"]
             p["y"] += p["vy"]
-            p["vy"] += 0.06  # gentle slow-down
-            p["vx"] *= 0.99
-            p["life"] -= 0.018
+            p["vy"] *= 0.92  # sharp slow-down (electric spark feel)
+            p["vx"] *= 0.92
+            p["life"] -= 0.04
         self.particles = [p for p in self.particles if p["life"] > 0.0]
         if len(self.particles) > 220:
             self.particles = self.particles[-220:]
@@ -181,17 +191,17 @@ class VideoThread(QtCore.QThread):
             alpha = max(0.0, min(1.0, p["life"]))
             c = p["color"]
             faded = (int(c[0] * alpha), int(c[1] * alpha), int(c[2] * alpha))
-            r = max(2, int(p["size"] * (0.5 + 0.5 * alpha)))
-            cv2.circle(frame, (int(p["x"]), int(p["y"])), r + 2, faded, 1, cv2.LINE_AA)
-            cv2.circle(frame, (int(p["x"]), int(p["y"])), r, faded, -1, cv2.LINE_AA)
+            thick = max(1, int(p["size"] * alpha))
+            cv2.line(frame, (int(p["px"]), int(p["py"])), (int(p["x"]), int(p["y"])), faded, thick, cv2.LINE_AA)
 
     def _draw_glow_dot(self, frame, x, y, color, radius=10):
-        """A fingertip dot with a soft halo."""
-        halo = tuple(int(c * 0.55) for c in color)
-        cv2.circle(frame, (x, y), radius + 8, halo, 2, cv2.LINE_AA)
-        cv2.circle(frame, (x, y), radius + 4, color, 2, cv2.LINE_AA)
-        cv2.circle(frame, (x, y), radius, (255, 255, 255), -1, cv2.LINE_AA)
-        cv2.circle(frame, (x, y), radius - 3, color, -1, cv2.LINE_AA)
+        """A futuristic neon node target."""
+        halo = tuple(int(c * 0.4) for c in color)
+        cv2.circle(frame, (x, y), radius + 4, halo, 2, cv2.LINE_AA)
+        # Inner diamond/cross style
+        cv2.line(frame, (x - radius, y), (x + radius, y), color, 2, cv2.LINE_AA)
+        cv2.line(frame, (x, y - radius), (x, y + radius), color, 2, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), int(radius/2), (255, 255, 255), -1, cv2.LINE_AA)
 
     def draw_enhanced_overlay(self, frame, left, right, w, h, valid):
         """Playful overlay: rainbow bubbles + glowy fingertips."""
@@ -209,19 +219,23 @@ class VideoThread(QtCore.QThread):
         rx1, ry1 = int(right[4].x * w), int(right[4].y * h)
         rx2, ry2 = int(right[8].x * w), int(right[8].y * h)
 
-        # Soft connection between hands
+        # Laser connections
         overlay = frame.copy()
-        cv2.line(overlay, (lx1, ly1), (rx1, ry1), (220, 200, 255), 2, cv2.LINE_AA)
-        cv2.line(overlay, (lx2, ly2), (rx2, ry2), (220, 200, 255), 2, cv2.LINE_AA)
-        cv2.addWeighted(overlay, 0.35, frame, 0.65, 0, frame)
+        cv2.line(overlay, (lx1, ly1), (rx1, ry1), (255, 200, 100), 1, cv2.LINE_AA) # faint sync line
+        cv2.line(overlay, (lx2, ly2), (rx2, ry2), (255, 200, 100), 1, cv2.LINE_AA)
+        cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
 
-        # Thumb-index bars — thickness scales with volume
+        # Volume lines
         v1 = max(0.0, min(2.0, current_volume1))
         v2 = max(0.0, min(2.0, current_volume2))
-        thick_l = 4 + int(v1 * 6)
-        thick_r = 4 + int(v2 * 6)
-        left_color = (255, 180, 120)   # BGR soft blue-sky
-        right_color = (170, 140, 255)  # BGR soft pink-purple
+        thick_l = 2 + int(v1 * 4)
+        thick_r = 2 + int(v2 * 4)
+        left_color = (255, 229, 0)   # BGR Cyber Cyan
+        right_color = (109, 42, 255) # BGR Neon Pink
+
+        # Outer glow line
+        cv2.line(frame, (lx1, ly1), (lx2, ly2), tuple(int(c*0.5) for c in left_color), thick_l + 4, cv2.LINE_AA)
+        cv2.line(frame, (rx1, ry1), (rx2, ry2), tuple(int(c*0.5) for c in right_color), thick_r + 4, cv2.LINE_AA)
 
         cv2.line(frame, (lx1, ly1), (lx2, ly2), left_color, thick_l, cv2.LINE_AA)
         cv2.line(frame, (rx1, ry1), (rx2, ry2), right_color, thick_r, cv2.LINE_AA)
@@ -244,21 +258,26 @@ class VideoThread(QtCore.QThread):
         self._draw_particles(frame)
 
     def _draw_warning_panel(self, frame, w, h):
-        """Friendly, big 'show both hands' panel."""
+        """Cyber HUD warning panel."""
         overlay = frame.copy()
-        panel_w, panel_h = 520, 150
+        panel_w, panel_h = 440, 100
         px = (w - panel_w) // 2
         py = (h - panel_h) // 2
-        cv2.rectangle(overlay, (px, py), (px + panel_w, py + panel_h),
-                      (250, 240, 255), -1)
-        cv2.addWeighted(overlay, 0.85, frame, 0.15, 0, frame)
-        cv2.rectangle(frame, (px, py), (px + panel_w, py + panel_h),
-                      (200, 140, 255), 3, cv2.LINE_AA)
+        # Dark glass bg
+        cv2.rectangle(overlay, (px, py), (px + panel_w, py + panel_h), (20, 10, 25), -1)
+        cv2.addWeighted(overlay, 0.7, frame, 0.3, 0, frame)
+        
+        # Neon Border
+        cv2.rectangle(frame, (px, py), (px + panel_w, py + panel_h), (255, 42, 109), 2, cv2.LINE_AA)
+        
+        # Crosshair accents
+        cv2.line(frame, (px-10, py), (px+10, py), (0, 229, 255), 2)
+        cv2.line(frame, (px+panel_w-10, py+panel_h), (px+panel_w+10, py+panel_h), (0, 229, 255), 2)
 
-        cv2.putText(frame, "Show both hands!", (px + 30, py + 60),
-                    cv2.FONT_HERSHEY_DUPLEX, 1.1, (140, 80, 200), 2, cv2.LINE_AA)
-        cv2.putText(frame, "yangsoneul boyeojuseyo :)", (px + 30, py + 110),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (120, 100, 170), 1, cv2.LINE_AA)
+        cv2.putText(frame, "카메라가 양손을 놓쳤어요!", (px + 30, py + 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 42, 109), 2, cv2.LINE_AA)
+        cv2.putText(frame, "두 손을 화면에 다시 보여주세요!", (px + 30, py + 75),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 229, 255), 1, cv2.LINE_AA)
 
     def run(self):
         global current_speed1, current_speed2, current_volume1, current_volume2

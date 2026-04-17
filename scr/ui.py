@@ -20,23 +20,22 @@ import core
 MUSIC_DIR = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "music"
 )
-SONG_EMOJIS = ["🎵", "🎶", "🎸", "🎹", "🎤", "🥁", "🎺", "🎻", "🎷", "🪗"]
+SONG_EMOJIS = ["", "", "", "", "", "", "", "", "", ""]
 
 ENCOURAGE_MESSAGES = [
-    "🖐️  손가락을 활짝 펴봐요!",
-    "👐  양손을 멀리 벌리면 빨라져요!",
-    "✨  멋진 DJ가 됐어요!",
-    "🎵  두 노래가 섞이고 있어요!",
-    "🌟  손을 마법처럼 흔들어봐요!",
-    "💫  엄지랑 검지를 벌려봐요!",
+    "손가락을 쫙 펴보세요!",
+    "양손을 멀리 벌리면 엄청 빨라져요!",
+    "우와, 멋진 디제잉이에요!",
+    "두 음악이 완벽하게 섞이고 있어요!",
+    "손에서 마법 불빛이 나와요!",
+    "엄지와 검지 간격을 조절해보세요!",
 ]
 
 
 # --- Cute circular volume gauge (emoji face inside) ---
 class CircularGauge(QtWidgets.QWidget):
-    def __init__(self, emoji="😊", title="", color="#4A90E2", max_value=2.0):
+    def __init__(self, emoji="", title="", color="#00E5FF", max_value=2.0):
         super().__init__()
-        self.emoji = emoji
         self.title = title
         self.color = QtGui.QColor(color)
         self.max_value = max_value
@@ -59,46 +58,52 @@ class CircularGauge(QtWidgets.QWidget):
         cx = rect.width() / 2
         cy = side / 2 + 20
 
-        # Pulse with value
-        pulse = 1.0 + self.value * 0.06
-        r = (side / 2 - 20) * pulse
-
-        # Soft white halo
+        r = (side / 2 - 20)
+        
+        # Soft glow halo
         painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(QtGui.QColor(255, 255, 255, 200))
-        painter.drawEllipse(QtCore.QPointF(cx, cy), r + 10, r + 10)
+        halo_color = QtGui.QColor(self.color)
+        halo_color.setAlpha(30)
+        painter.setBrush(halo_color)
+        painter.drawEllipse(QtCore.QPointF(cx, cy), r + 15, r + 15)
 
-        # Background track
-        pen = QtGui.QPen(QtGui.QColor(230, 225, 245), 14)
+        # Background track (dark glass)
+        pen = QtGui.QPen(QtGui.QColor(30, 30, 40, 150), 16)
         pen.setCapStyle(QtCore.Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(QtCore.Qt.NoBrush)
         painter.drawEllipse(QtCore.QPointF(cx, cy), r, r)
 
-        # Progress arc
+        # Progress arc (Neon)
         progress = self.value / self.max_value
-        pen = QtGui.QPen(self.color, 14)
+        pen = QtGui.QPen(self.color, 16)
         pen.setCapStyle(QtCore.Qt.RoundCap)
         painter.setPen(pen)
-        painter.drawArc(
-            QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r),
-            90 * 16,
-            -int(progress * 360 * 16),
-        )
+        if progress > 0.01:
+            painter.drawArc(
+                QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r),
+                90 * 16,
+                -int(progress * 360 * 16),
+            )
 
-        # Emoji face in center (scales with value a bit)
+        # Digital % in center
+        pct = int(progress * 100)
+        painter.setPen(QtGui.QColor("#FFFFFF"))
         font = painter.font()
-        font.setPointSize(int(r * 0.75))
+        font.setFamily("Courier New")
+        font.setPointSize(max(10, int(r * 0.45)))
+        font.setBold(True)
         painter.setFont(font)
         painter.drawText(
             QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r),
             QtCore.Qt.AlignCenter,
-            self.emoji,
+            f"{pct}%",
         )
 
         # Title
-        painter.setPen(QtGui.QColor("#3A2F6B"))
-        font.setPointSize(15)
+        painter.setPen(QtGui.QColor("#8C9BAB"))
+        font.setFamily("-apple-system")
+        font.setPointSize(14)
         font.setBold(True)
         painter.setFont(font)
         painter.drawText(
@@ -124,9 +129,9 @@ class SongCard(QtWidgets.QPushButton):
 
     def refresh(self):
         if self.track == 1:
-            badge = "  1️⃣"
+            badge = " [CH 1]"
         elif self.track == 2:
-            badge = "  2️⃣"
+            badge = " [CH 2]"
         else:
             badge = ""
         self.setText(f"{self.emoji}\n{self._name}{badge}")
@@ -167,6 +172,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._build_monitor_page()
         self.apply_theme()
 
+
+    def closeEvent(self, event):
+        self.stop_control()
+        event.accept()
+
     # ---------- Page 1: Song picker ----------
     def _build_picker_page(self):
         page = QtWidgets.QWidget()
@@ -174,12 +184,12 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.setContentsMargins(40, 32, 40, 32)
         lay.setSpacing(18)
 
-        title = QtWidgets.QLabel("🎵   손으로  연주해요!   🎵")
+        title = QtWidgets.QLabel("🚀 우주 DJ 마스터")
         title.setObjectName("BigTitle")
         title.setAlignment(QtCore.Qt.AlignCenter)
         lay.addWidget(title)
 
-        subtitle = QtWidgets.QLabel("좋아하는 노래를  두 곡  골라봐요")
+        subtitle = QtWidgets.QLabel("신나는 음악 두 곡을 골라봐요!")
         subtitle.setObjectName("SubTitle")
         subtitle.setAlignment(QtCore.Qt.AlignCenter)
         lay.addWidget(subtitle)
@@ -207,16 +217,16 @@ class MainWindow(QtWidgets.QMainWindow):
         # Bottom bar
         bottom = QtWidgets.QHBoxLayout()
         bottom.setSpacing(14)
-        self.status_label = QtWidgets.QLabel("🎼  0 / 2  골랐어요")
+        self.status_label = QtWidgets.QLabel("🎧 0 / 2 준비됨")
         self.status_label.setObjectName("StatusLabel")
         bottom.addWidget(self.status_label, 1)
 
-        self.btn_random = QtWidgets.QPushButton("🎲  랜덤")
+        self.btn_random = QtWidgets.QPushButton("랜덤 뽑기")
         self.btn_random.setObjectName("BtnRandom")
         self.btn_random.clicked.connect(self._pick_random)
         bottom.addWidget(self.btn_random)
 
-        self.btn_start = QtWidgets.QPushButton("🚀  시작해요!")
+        self.btn_start = QtWidgets.QPushButton("디제잉 시작!")
         self.btn_start.setObjectName("BtnStart")
         self.btn_start.setEnabled(False)
         self.btn_start.clicked.connect(self.start_control)
@@ -262,7 +272,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _refresh_picker_status(self):
         n = sum(1 for s in self.selected if s is not None)
         if n == 2:
-            self.status_label.setText("🎉  준비 완료!  시작 버튼을 눌러봐요!")
+            self.status_label.setText("준비 완료! 시작 버튼을 누르세요.")
         else:
             self.status_label.setText(f"🎼  {n} / 2  골랐어요")
         self.btn_start.setEnabled(n == 2)
@@ -278,7 +288,7 @@ class MainWindow(QtWidgets.QMainWindow):
         left = QtWidgets.QVBoxLayout()
         left.setSpacing(12)
 
-        banner = QtWidgets.QLabel("🎶   지금  연주  중!   🎶")
+        banner = QtWidgets.QLabel("🔥 라이브 믹싱 중")
         banner.setObjectName("BigTitle")
         banner.setAlignment(QtCore.Qt.AlignCenter)
         left.addWidget(banner)
@@ -295,11 +305,11 @@ class MainWindow(QtWidgets.QMainWindow):
 
         bottom = QtWidgets.QHBoxLayout()
         bottom.setSpacing(12)
-        self.message_label = QtWidgets.QLabel("👋  양손을 카메라에 보여주세요!")
+        self.message_label = QtWidgets.QLabel("카메라에 양손을 보여주세요!")
         self.message_label.setObjectName("EncourageLabel")
         bottom.addWidget(self.message_label, 1)
 
-        self.btn_stop = QtWidgets.QPushButton("🛑  그만하기")
+        self.btn_stop = QtWidgets.QPushButton("안전하게 끄기")
         self.btn_stop.setObjectName("BtnStop")
         self.btn_stop.clicked.connect(self.stop_control)
         bottom.addWidget(self.btn_stop)
@@ -311,35 +321,35 @@ class MainWindow(QtWidgets.QMainWindow):
         right = QtWidgets.QVBoxLayout()
         right.setSpacing(18)
 
-        vol_title = QtWidgets.QLabel("🔊   소리  크기")
+        vol_title = QtWidgets.QLabel("볼륨 다이얼")
         vol_title.setObjectName("PanelTitle")
         right.addWidget(vol_title)
 
         vol_row = QtWidgets.QHBoxLayout()
         vol_row.setSpacing(12)
         self.gauge_vol1 = CircularGauge(
-            emoji="🐻", title="왼손 트랙", color="#4A90E2", max_value=2.0
+            title="트랙 1", color="#00E5FF", max_value=2.0
         )
         self.gauge_vol2 = CircularGauge(
-            emoji="🐰", title="오른손 트랙", color="#F06292", max_value=2.0
+            title="트랙 2", color="#FF2A6D", max_value=2.0
         )
         vol_row.addWidget(self.gauge_vol1)
         vol_row.addWidget(self.gauge_vol2)
         right.addLayout(vol_row)
 
-        speed_title = QtWidgets.QLabel("🏃   빠르기")
+        speed_title = QtWidgets.QLabel("재생 속도")
         speed_title.setObjectName("PanelTitle")
         right.addWidget(speed_title)
 
-        self.speed_label = QtWidgets.QLabel("🐇   보통")
+        self.speed_label = QtWidgets.QLabel("보통")
         self.speed_label.setObjectName("SpeedBig")
         self.speed_label.setAlignment(QtCore.Qt.AlignCenter)
         right.addWidget(self.speed_label)
 
         tip = QtWidgets.QLabel(
-            "💡  팁\n"
-            "• 엄지와 검지를 벌리면\n   소리가 커져요\n"
-            "• 양손을 멀리 벌리면\n   빨라져요"
+            "💡 팁\n"
+            "• 엄지와 검지로 볼륨 조절\n"
+            "• 양손을 벌려서 속도 조절"
         )
         tip.setObjectName("TipCard")
         tip.setWordWrap(True)
@@ -383,7 +393,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.status_timer.start()
         self.encourage_timer.start()
         self.msg_idx = 0
-        self.message_label.setText("👋  양손을 카메라에 보여주세요!")
+        self.message_label.setText("카메라에 양손을 보여주세요!")
 
     @QtCore.Slot(QtGui.QImage)
     def update_frame(self, qimg):
@@ -412,7 +422,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.showNormal()
         self.gauge_vol1.setValue(0.0)
         self.gauge_vol2.setValue(0.0)
-        self.speed_label.setText("🐇   보통")
+        self.speed_label.setText("보통")
         self.frame_tick = None
         self.frame_count = 0
         self.fps = 0.0
@@ -425,151 +435,159 @@ class MainWindow(QtWidgets.QMainWindow):
         self.gauge_vol2.setValue(state["volume2"])
         avg = (state["speed1"] + state["speed2"]) / 2.0
         if avg < 0.8:
-            self.speed_label.setText("🐢   천천히")
+            self.speed_label.setText("천천히")
         elif avg < 1.2:
-            self.speed_label.setText("🐇   보통")
+            self.speed_label.setText("보통")
         elif avg < 1.6:
-            self.speed_label.setText("🏎️   빠르게")
+            self.speed_label.setText("빠르게")
         else:
-            self.speed_label.setText("🚀   엄청 빨라!")
+            self.speed_label.setText("빛의 속도 ⚡")
 
     # ---------- Theme ----------
     def apply_theme(self):
         self.setStyleSheet(
             """
             QMainWindow {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
-                    stop:0 #FFE2EF, stop:0.5 #EADCFF, stop:1 #D6EEFF);
+                background: #0B0F19;
+                border-image: url('assets/bg_space.svg') 0 0 0 0 stretch stretch;
             }
             QWidget {
                 font-family: -apple-system, "Apple SD Gothic Neo",
                     "Malgun Gothic", "Segoe UI", sans-serif;
-                color: #2E2757;
+                color: #E2E8F0;
             }
             QLabel#BigTitle {
-                font-size: 42px;
+                font-size: 40px;
                 font-weight: 900;
-                color: #5B3FFF;
+                color: #00E5FF;
                 padding: 6px 0;
-                letter-spacing: 1px;
+                letter-spacing: 4px;
             }
             QLabel#SubTitle {
-                font-size: 22px;
+                font-size: 18px;
                 font-weight: 600;
-                color: #6D5FBB;
+                color: #8C9BAB;
+                letter-spacing: 2px;
                 padding-bottom: 4px;
             }
             QLabel#StatusLabel {
-                font-size: 22px;
+                font-size: 18px;
                 font-weight: 700;
-                color: #4A3FAE;
+                color: #00E5FF;
                 padding: 10px 18px;
-                background: rgba(255,255,255,200);
-                border-radius: 18px;
+                background: rgba(0, 229, 255, 0.1);
+                border: 1px solid rgba(0, 229, 255, 0.3);
+                border-radius: 12px;
+                letter-spacing: 1px;
             }
             QLabel#PanelTitle {
-                font-size: 22px;
+                font-size: 18px;
                 font-weight: 800;
-                color: #5B3FFF;
+                color: #B28DFF;
+                letter-spacing: 2px;
                 padding: 6px 4px 2px 4px;
             }
             QLabel#SpeedBig {
-                font-size: 36px;
+                font-size: 32px;
                 font-weight: 900;
-                color: #3A2F6B;
+                color: #FF2A6D;
                 padding: 22px;
-                background: rgba(255,255,255,220);
-                border-radius: 22px;
+                background: rgba(255, 42, 109, 0.1);
+                border: 1px solid rgba(255, 42, 109, 0.3);
+                border-radius: 16px;
+                letter-spacing: 2px;
             }
             QLabel#EncourageLabel {
-                font-size: 26px;
-                font-weight: 800;
-                color: #5B3FFF;
+                font-size: 20px;
+                font-weight: 700;
+                color: #05D5FF;
                 padding: 16px 22px;
-                background: rgba(255,255,255,225);
-                border-radius: 20px;
+                background: rgba(0, 0, 0, 0.4);
+                border: 1px solid rgba(5, 213, 255, 0.3);
+                border-radius: 12px;
             }
             QLabel#TipCard {
-                font-size: 16px;
-                font-weight: 600;
-                color: #4A3FAE;
+                font-size: 15px;
+                font-weight: 500;
+                color: #A0ABC0;
                 padding: 16px 18px;
-                background: rgba(255,255,255,210);
-                border-radius: 18px;
-                line-height: 1.6;
+                background: rgba(15, 15, 30, 0.6);
+                border: 1px solid rgba(255, 255, 255, 0.1);
+                border-radius: 12px;
+                line-height: 1.8;
             }
             SongCard {
-                background: rgba(255,255,255,230);
-                border: 4px solid rgba(255,255,255,0);
-                border-radius: 24px;
-                font-size: 18px;
+                background: rgba(20, 20, 35, 0.6);
+                border: 2px solid rgba(255, 255, 255, 0.05);
+                border-radius: 16px;
+                font-size: 16px;
                 font-weight: 700;
-                color: #3A2F6B;
+                color: #8C9BAB;
                 padding: 14px;
             }
             SongCard:hover {
-                border: 4px solid #B8A4FF;
-                background: #FFFFFF;
+                border: 2px solid #00E5FF;
+                background: rgba(0, 229, 255, 0.05);
+                color: #FFFFFF;
             }
             SongCard[track="1"] {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #E3F0FF, stop:1 #BFD9FF);
-                border: 4px solid #4A90E2;
-                color: #15478B;
+                background: rgba(0, 229, 255, 0.15);
+                border: 2px solid #00E5FF;
+                color: #00E5FF;
             }
             SongCard[track="2"] {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FFE3EF, stop:1 #FFC2DA);
-                border: 4px solid #F06292;
-                color: #A3325C;
+                background: rgba(255, 42, 109, 0.15);
+                border: 2px solid #FF2A6D;
+                color: #FF2A6D;
             }
             QPushButton#BtnStart {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FFB067, stop:1 #FF5B9F);
-                color: white;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #00E5FF, stop:1 #B28DFF);
+                color: #0A0A14;
                 border: none;
-                border-radius: 26px;
+                border-radius: 20px;
                 padding: 18px 40px;
-                font-size: 24px;
+                font-size: 20px;
                 font-weight: 900;
+                letter-spacing: 2px;
             }
             QPushButton#BtnStart:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FFC080, stop:1 #FF7BAF);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #33EEFF, stop:1 #C6A8FF);
             }
             QPushButton#BtnStart:pressed {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #EE9555, stop:1 #EE4A8E);
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+                    stop:0 #00B3CC, stop:1 #895CFF);
             }
             QPushButton#BtnStart:disabled {
-                background: #D6CFE8;
-                color: #9990B8;
+                background: rgba(255, 255, 255, 0.1);
+                color: rgba(255, 255, 255, 0.3);
             }
             QPushButton#BtnRandom {
-                background: white;
-                color: #5B3FFF;
-                border: 3px solid #B8A4FF;
-                border-radius: 22px;
+                background: transparent;
+                color: #B28DFF;
+                border: 2px solid #B28DFF;
+                border-radius: 16px;
                 padding: 14px 26px;
-                font-size: 20px;
+                font-size: 16px;
                 font-weight: 800;
+                letter-spacing: 1px;
             }
             QPushButton#BtnRandom:hover {
-                background: #F2ECFF;
+                background: rgba(178, 141, 255, 0.1);
             }
             QPushButton#BtnStop {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FF7B9F, stop:1 #FF4A7F);
-                color: white;
-                border: none;
-                border-radius: 22px;
+                background: transparent;
+                color: #FF2A6D;
+                border: 2px solid #FF2A6D;
+                border-radius: 16px;
                 padding: 14px 28px;
-                font-size: 22px;
-                font-weight: 900;
+                font-size: 18px;
+                font-weight: 800;
+                letter-spacing: 1px;
             }
             QPushButton#BtnStop:hover {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #FF8FAF, stop:1 #FF6B9A);
+                background: rgba(255, 42, 109, 0.1);
             }
             """
         )
