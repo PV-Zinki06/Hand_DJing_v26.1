@@ -1,30 +1,50 @@
 """
-ConMusic UI Components - Design & Interface
+ConMusic UI - Kid-friendly design for Children's Day experience.
 
-This module contains all UI-related code:
-- Custom gauge widgets (circular/linear)
-- Main application window
-- Theme styling
+Two pages, both playful:
+- Song picker: grid of song cards, pick 2, hit Start.
+- Monitor: cute emoji gauges + video with particle effects.
 """
 
+import glob
 import os
+import random
+import time
 import wave
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
-# Import core logic
 import core
 
 
-# --- Custom Widget: Circular Gauge ---
+MUSIC_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "music"
+)
+SONG_EMOJIS = ["🎵", "🎶", "🎸", "🎹", "🎤", "🥁", "🎺", "🎻", "🎷", "🪗"]
+
+ENCOURAGE_MESSAGES = [
+    "🖐️  손가락을 활짝 펴봐요!",
+    "👐  양손을 멀리 벌리면 빨라져요!",
+    "✨  멋진 DJ가 됐어요!",
+    "🎵  두 노래가 섞이고 있어요!",
+    "🌟  손을 마법처럼 흔들어봐요!",
+    "💫  엄지랑 검지를 벌려봐요!",
+]
+
+
+# --- Cute circular volume gauge (emoji face inside) ---
 class CircularGauge(QtWidgets.QWidget):
-    def __init__(self, title="", color="#4a7dff", max_value=2.0):
+    def __init__(self, emoji="😊", title="", color="#4A90E2", max_value=2.0):
         super().__init__()
+        self.emoji = emoji
         self.title = title
         self.color = QtGui.QColor(color)
         self.max_value = max_value
         self.value = 0.0
-        self.setMinimumSize(120, 120)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
+        self.setMinimumSize(180, 220)
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
+        )
 
     def setValue(self, value):
         self.value = max(0.0, min(value, self.max_value))
@@ -35,337 +55,320 @@ class CircularGauge(QtWidgets.QWidget):
         painter.setRenderHint(QtGui.QPainter.Antialiasing)
 
         rect = self.rect()
-        side = min(rect.width(), rect.height())
-        painter.translate(rect.width() / 2, rect.height() / 2)
+        side = min(rect.width(), rect.height() - 40)
+        cx = rect.width() / 2
+        cy = side / 2 + 20
 
-        # Background circle
-        pen = QtGui.QPen(QtGui.QColor("#1f2332"), 8)
+        # Pulse with value
+        pulse = 1.0 + self.value * 0.06
+        r = (side / 2 - 20) * pulse
+
+        # Soft white halo
+        painter.setPen(QtCore.Qt.NoPen)
+        painter.setBrush(QtGui.QColor(255, 255, 255, 200))
+        painter.drawEllipse(QtCore.QPointF(cx, cy), r + 10, r + 10)
+
+        # Background track
+        pen = QtGui.QPen(QtGui.QColor(230, 225, 245), 14)
         pen.setCapStyle(QtCore.Qt.RoundCap)
         painter.setPen(pen)
-        painter.drawEllipse(QtCore.QRectF(-side/2 + 20, -side/2 + 20, side - 40, side - 40))
+        painter.setBrush(QtCore.Qt.NoBrush)
+        painter.drawEllipse(QtCore.QPointF(cx, cy), r, r)
 
         # Progress arc
-        progress = (self.value / self.max_value) * 360
-        pen = QtGui.QPen(self.color, 8)
+        progress = self.value / self.max_value
+        pen = QtGui.QPen(self.color, 14)
         pen.setCapStyle(QtCore.Qt.RoundCap)
         painter.setPen(pen)
-        painter.drawArc(QtCore.QRectF(-side/2 + 20, -side/2 + 20, side - 40, side - 40),
-                       90 * 16, -int(progress * 16))
+        painter.drawArc(
+            QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r),
+            90 * 16,
+            -int(progress * 360 * 16),
+        )
 
-        # Center text
-        painter.setPen(QtGui.QColor("#ffffff"))
+        # Emoji face in center (scales with value a bit)
         font = painter.font()
-        font.setPointSize(20)
-        font.setWeight(QtGui.QFont.Bold)
+        font.setPointSize(int(r * 0.75))
         painter.setFont(font)
-        painter.drawText(QtCore.QRectF(-side/2, -15, side, 30),
-                        QtCore.Qt.AlignCenter, f"{self.value:.2f}")
+        painter.drawText(
+            QtCore.QRectF(cx - r, cy - r, 2 * r, 2 * r),
+            QtCore.Qt.AlignCenter,
+            self.emoji,
+        )
 
         # Title
-        painter.setPen(QtGui.QColor("#b8bcc8"))
-        font.setPointSize(10)
-        font.setWeight(QtGui.QFont.Normal)
+        painter.setPen(QtGui.QColor("#3A2F6B"))
+        font.setPointSize(15)
+        font.setBold(True)
         painter.setFont(font)
-        painter.drawText(QtCore.QRectF(-side/2, side/2 - 35, side, 20),
-                        QtCore.Qt.AlignCenter, self.title)
+        painter.drawText(
+            QtCore.QRectF(0, rect.height() - 32, rect.width(), 28),
+            QtCore.Qt.AlignCenter,
+            self.title,
+        )
 
 
-# --- Custom Widget: Linear Gauge ---
-class LinearGauge(QtWidgets.QWidget):
-    def __init__(self, title="", min_value=0.5, max_value=2.0):
+# --- Song card button ---
+class SongCard(QtWidgets.QPushButton):
+    def __init__(self, path, emoji):
         super().__init__()
-        self.title = title
-        self.min_value = min_value
-        self.max_value = max_value
-        self.value = 1.0
-        self.setMinimumHeight(80)
-        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.path = path
+        self.emoji = emoji
+        self.track = 0  # 0=none, 1=track1, 2=track2
+        self._name = os.path.splitext(os.path.basename(path))[0]
+        self.setMinimumSize(200, 170)
+        self.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
+        )
+        self.refresh()
 
-    def setValue(self, value):
-        self.value = max(self.min_value, min(value, self.max_value))
-        self.update()
-
-    def _getColor(self):
-        # Color change by speed: slow(yellow) -> normal(green) -> fast(red)
-        if self.value < 0.85:
-            return QtGui.QColor("#ffa502")  # Yellow
-        elif self.value < 1.15:
-            return QtGui.QColor("#26de81")  # Green
+    def refresh(self):
+        if self.track == 1:
+            badge = "  1️⃣"
+        elif self.track == 2:
+            badge = "  2️⃣"
         else:
-            return QtGui.QColor("#ff6b6b")  # Red
-
-    def paintEvent(self, event):
-        painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
-
-        rect = self.rect()
-        margin = 10
-        bar_height = 12
-        bar_y = rect.height() - bar_height - margin - 20
-
-        # Title
-        painter.setPen(QtGui.QColor("#b8bcc8"))
-        font = painter.font()
-        font.setPointSize(10)
-        painter.setFont(font)
-        painter.drawText(QtCore.QRectF(margin, margin, rect.width() - 2*margin, 20),
-                        QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter, self.title)
-
-        # Value display
-        painter.setPen(QtGui.QColor("#ffffff"))
-        font.setPointSize(14)
-        font.setWeight(QtGui.QFont.Bold)
-        painter.setFont(font)
-        painter.drawText(QtCore.QRectF(margin, margin, rect.width() - 2*margin, 20),
-                        QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter, f"{self.value:.2f}x")
-
-        # Background bar
-        bg_rect = QtCore.QRectF(margin, bar_y, rect.width() - 2*margin, bar_height)
-        painter.setPen(QtCore.Qt.NoPen)
-        painter.setBrush(QtGui.QColor("#1f2332"))
-        painter.drawRoundedRect(bg_rect, bar_height/2, bar_height/2)
-
-        # Progress bar
-        progress = (self.value - self.min_value) / (self.max_value - self.min_value)
-        progress_width = (rect.width() - 2*margin) * progress
-        progress_rect = QtCore.QRectF(margin, bar_y, progress_width, bar_height)
-        painter.setBrush(self._getColor())
-        painter.drawRoundedRect(progress_rect, bar_height/2, bar_height/2)
-
-        # Center (1.0x) marker
-        center_x = margin + (rect.width() - 2*margin) * (1.0 - self.min_value) / (self.max_value - self.min_value)
-        painter.setPen(QtGui.QPen(QtGui.QColor("#5a5f73"), 2))
-        painter.drawLine(QtCore.QPointF(center_x, bar_y - 5),
-                        QtCore.QPointF(center_x, bar_y + bar_height + 5))
+            badge = ""
+        self.setText(f"{self.emoji}\n{self._name}{badge}")
+        self.setProperty("track", str(self.track))
+        self.style().unpolish(self)
+        self.style().polish(self)
 
 
 # --- Main Window ---
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Dual Audio Control")
-        self.setGeometry(100, 100, 800, 600)
+        self.setWindowTitle("손으로 연주해요!")
+        self.setGeometry(100, 100, 1200, 780)
+
         self.stack = QtWidgets.QStackedWidget()
         self.setCentralWidget(self.stack)
 
-        # File selection screen
-        page1 = QtWidgets.QWidget()
-        lay1 = QtWidgets.QHBoxLayout(page1)
-        lay1.setSpacing(32)
-        lay1.setContentsMargins(40, 40, 40, 40)
-
-        intro_card = QtWidgets.QFrame()
-        intro_card.setObjectName("IntroCard")
-        intro_layout = QtWidgets.QVBoxLayout(intro_card)
-        intro_layout.setSpacing(16)
-        intro_title = QtWidgets.QLabel("손 제스처 오디오 믹싱")
-        intro_title.setObjectName("IntroTitle")
-        intro_layout.addWidget(intro_title)
-
-        subtitle = QtWidgets.QLabel("시작하기 전 준비 사항")
-        subtitle.setStyleSheet("font-size: 15px; color: #e8eaed; margin-bottom: 8px;")
-        intro_layout.addWidget(subtitle)
-
-        steps = [
-            "1. 조명이 균일한지 확인하고 카메라 위치를 고정합니다.",
-            "2. 각 채널에 사용할 WAV 파일을 선택합니다 (동일 샘플레이트 권장).",
-            "3. Start를 누른 뒤 손 엄지·검지 거리로 볼륨을, 양손 간 거리로 속도를 제어합니다.",
-        ]
-        for text in steps:
-            lbl = QtWidgets.QLabel(text)
-            lbl.setWordWrap(True)
-            lbl.setStyleSheet("margin-bottom: 8px; line-height: 1.8;")
-            intro_layout.addWidget(lbl)
-
-        intro_layout.addStretch(1)
-        lay1.addWidget(intro_card, 1)
-
-        file_card = QtWidgets.QFrame()
-        file_card.setObjectName("FileCard")
-        file_layout = QtWidgets.QVBoxLayout(file_card)
-        file_layout.setSpacing(20)
-
-        # File 1
-        file1_label = QtWidgets.QLabel("오디오 트랙 1")
-        file1_label.setStyleSheet("font-size: 13px; color: #b8bcc8; margin-bottom: 4px;")
-        file_layout.addWidget(file1_label)
-
-        self.edit1 = QtWidgets.QLineEdit()
-        self.edit1.setPlaceholderText("첫 번째 WAV 파일 경로")
-        self.btn1 = QtWidgets.QPushButton("파일 선택")
-        row1 = QtWidgets.QHBoxLayout()
-        row1.setSpacing(12)
-        row1.addWidget(self.edit1, 1)
-        row1.addWidget(self.btn1)
-        file_layout.addLayout(row1)
-        self.file1_info = QtWidgets.QLabel("선택된 파일 없음")
-        self.file1_info.setStyleSheet("font-size: 12px; color: #5a5f73; margin-top: 4px;")
-        file_layout.addWidget(self.file1_info)
-
-        file_layout.addSpacing(16)
-
-        # File 2
-        file2_label = QtWidgets.QLabel("오디오 트랙 2")
-        file2_label.setStyleSheet("font-size: 13px; color: #b8bcc8; margin-bottom: 4px;")
-        file_layout.addWidget(file2_label)
-
-        self.edit2 = QtWidgets.QLineEdit()
-        self.edit2.setPlaceholderText("두 번째 WAV 파일 경로")
-        self.btn2 = QtWidgets.QPushButton("파일 선택")
-        row2 = QtWidgets.QHBoxLayout()
-        row2.setSpacing(12)
-        row2.addWidget(self.edit2, 1)
-        row2.addWidget(self.btn2)
-        file_layout.addLayout(row2)
-        self.file2_info = QtWidgets.QLabel("선택된 파일 없음")
-        self.file2_info.setStyleSheet("font-size: 12px; color: #5a5f73; margin-top: 4px;")
-        file_layout.addWidget(self.file2_info)
-
-        file_layout.addSpacing(24)
-
-        self.btn_start = QtWidgets.QPushButton("Start")
-        self.btn_start.setMinimumHeight(48)
-        file_layout.addWidget(self.btn_start)
-        file_layout.addStretch(1)
-
-        lay1.addWidget(file_card, 1)
-        self.stack.addWidget(page1)
-
-        # Control screen
-        page2 = QtWidgets.QWidget()
-        lay2 = QtWidgets.QHBoxLayout(page2)
-        lay2.setSpacing(24)
-        lay2.setContentsMargins(24, 24, 24, 24)
-
-        video_column = QtWidgets.QVBoxLayout()
-        video_column.setSpacing(16)
-        self.video_label = QtWidgets.QLabel()
-        self.video_label.setScaledContents(True)
-        self.video_label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
-        self.video_label.setStyleSheet("border-radius: 12px; background: #12131f;")
-        video_column.addWidget(self.video_label, 1)
-
-        control_bar = QtWidgets.QHBoxLayout()
-        control_bar.setSpacing(12)
-        control_bar.addStretch(1)
-        self.btn_stop = QtWidgets.QPushButton("Stop")
-        self.btn_stop.setObjectName("btnStop")
-        self.btn_stop.setMinimumWidth(120)
-        self.btn_stop.setMinimumHeight(44)
-        control_bar.addWidget(self.btn_stop)
-        video_column.addLayout(control_bar)
-
-        lay2.addLayout(video_column, 3)
-
-        status_card = QtWidgets.QFrame()
-        status_card.setObjectName("StatusCard")
-        status_card.setMinimumWidth(400)
-        status_layout = QtWidgets.QVBoxLayout(status_card)
-        status_layout.setSpacing(20)
-
-        title = QtWidgets.QLabel("세션 상태")
-        title.setObjectName("StatusTitle")
-        status_layout.addWidget(title)
-
-        # Volume gauges
-        vol_label = QtWidgets.QLabel("볼륨")
-        vol_label.setStyleSheet("font-size: 12px; color: #b8bcc8; margin-top: 8px;")
-        status_layout.addWidget(vol_label)
-
-        vol_row = QtWidgets.QHBoxLayout()
-        vol_row.setSpacing(20)
-        self.gauge_vol1 = CircularGauge(title="왼쪽 (L)", color="#4a7dff", max_value=2.0)
-        self.gauge_vol2 = CircularGauge(title="오른쪽 (R)", color="#a29bfe", max_value=2.0)
-        vol_row.addWidget(self.gauge_vol1)
-        vol_row.addWidget(self.gauge_vol2)
-        status_layout.addLayout(vol_row)
-
-        status_layout.addSpacing(8)
-
-        # Speed gauges
-        speed_label = QtWidgets.QLabel("재생 속도")
-        speed_label.setStyleSheet("font-size: 12px; color: #b8bcc8; margin-top: 8px;")
-        status_layout.addWidget(speed_label)
-
-        self.gauge_speed1 = LinearGauge(title="왼쪽 트랙", min_value=0.5, max_value=2.0)
-        self.gauge_speed2 = LinearGauge(title="오른쪽 트랙", min_value=0.5, max_value=2.0)
-        status_layout.addWidget(self.gauge_speed1)
-        status_layout.addWidget(self.gauge_speed2)
-
-        status_layout.addSpacing(8)
-
-        # System info
-        info_label = QtWidgets.QLabel("시스템 정보")
-        info_label.setStyleSheet("font-size: 12px; color: #b8bcc8; margin-top: 8px;")
-        status_layout.addWidget(info_label)
-
-        self.cam_status_label = QtWidgets.QLabel("카메라: 대기 중")
-        self.session_sr_label = QtWidgets.QLabel("샘플레이트: -")
-        self.system_message = QtWidgets.QLabel("Start 버튼으로 세션을 시작하세요.")
-        self.system_message.setWordWrap(True)
-        self.cam_status_label.setStyleSheet("font-size: 13px; margin-top: 6px;")
-        self.session_sr_label.setStyleSheet("font-size: 13px; margin-top: 6px;")
-        self.system_message.setStyleSheet("font-size: 13px; margin-top: 12px; padding: 16px; background: #0f1119; border-radius: 10px; line-height: 1.6;")
-
-        for lbl in (self.cam_status_label, self.session_sr_label, self.system_message):
-            status_layout.addWidget(lbl)
-
-        status_layout.addStretch(1)
-        lay2.addWidget(status_card, 1)
-        self.stack.addWidget(page2)
-
-        self.btn1.clicked.connect(self.select_file1)
-        self.btn2.clicked.connect(self.select_file2)
-        self.btn_start.clicked.connect(self.start_control)
-        self.btn_stop.clicked.connect(self.stop_control)
-
+        # State
         self.video_thread = None
-        self.status_timer = QtCore.QTimer(self)
-        self.status_timer.setInterval(400)
-        self.status_timer.timeout.connect(self.refresh_status_panel)
-        self.current_session_active = False
+        self.session_active = False
         self.session_sr = None
-        self.frame_tick_start = None
-        self.frame_counter = 0
-        self.current_fps = 0.0
+        self.selected = [None, None]
+        self.msg_idx = 0
+        self.frame_tick = None
+        self.frame_count = 0
+        self.fps = 0.0
+
+        self.status_timer = QtCore.QTimer(self)
+        self.status_timer.setInterval(250)
+        self.status_timer.timeout.connect(self.refresh_status)
+
+        self.encourage_timer = QtCore.QTimer(self)
+        self.encourage_timer.setInterval(3500)
+        self.encourage_timer.timeout.connect(self._rotate_message)
+
+        self._build_picker_page()
+        self._build_monitor_page()
         self.apply_theme()
 
-    def select_file1(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select WAV 1", filter="WAV Files (*.wav)")
-        if path:
-            self.edit1.setText(path)
-            self.file1_info.setText(self.describe_wav(path))
+    # ---------- Page 1: Song picker ----------
+    def _build_picker_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QVBoxLayout(page)
+        lay.setContentsMargins(40, 32, 40, 32)
+        lay.setSpacing(18)
 
-    def select_file2(self):
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Select WAV 2", filter="WAV Files (*.wav)")
-        if path:
-            self.edit2.setText(path)
-            self.file2_info.setText(self.describe_wav(path))
+        title = QtWidgets.QLabel("🎵   손으로  연주해요!   🎵")
+        title.setObjectName("BigTitle")
+        title.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(title)
 
-    def describe_wav(self, path):
-        try:
-            with wave.open(path, 'rb') as wf:
-                sr = wf.getframerate()
-                frames = wf.getnframes()
-                channels = wf.getnchannels()
-                duration = frames / float(sr) if sr else 0
-            return f"{os.path.basename(path)} · {channels}ch · {sr}Hz · {duration:.1f}s"
-        except FileNotFoundError:
-            return "파일을 찾을 수 없습니다."
-        except wave.Error:
-            return "지원되지 않는 WAV 형식입니다."
+        subtitle = QtWidgets.QLabel("좋아하는 노래를  두 곡  골라봐요")
+        subtitle.setObjectName("SubTitle")
+        subtitle.setAlignment(QtCore.Qt.AlignCenter)
+        lay.addWidget(subtitle)
 
+        # Song grid
+        grid_host = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(grid_host)
+        grid.setSpacing(18)
+
+        songs = sorted(glob.glob(os.path.join(MUSIC_DIR, "*.wav")))
+        songs = [s for s in songs if " - " in os.path.basename(s)]
+        if not songs:  # fallback — show everything
+            songs = sorted(glob.glob(os.path.join(MUSIC_DIR, "*.wav")))
+
+        self.song_cards = []
+        cols = 3
+        for i, path in enumerate(songs):
+            card = SongCard(path, SONG_EMOJIS[i % len(SONG_EMOJIS)])
+            card.clicked.connect(lambda _=False, c=card: self._on_card_clicked(c))
+            grid.addWidget(card, i // cols, i % cols)
+            self.song_cards.append(card)
+
+        lay.addWidget(grid_host, 1)
+
+        # Bottom bar
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.setSpacing(14)
+        self.status_label = QtWidgets.QLabel("🎼  0 / 2  골랐어요")
+        self.status_label.setObjectName("StatusLabel")
+        bottom.addWidget(self.status_label, 1)
+
+        self.btn_random = QtWidgets.QPushButton("🎲  랜덤")
+        self.btn_random.setObjectName("BtnRandom")
+        self.btn_random.clicked.connect(self._pick_random)
+        bottom.addWidget(self.btn_random)
+
+        self.btn_start = QtWidgets.QPushButton("🚀  시작해요!")
+        self.btn_start.setObjectName("BtnStart")
+        self.btn_start.setEnabled(False)
+        self.btn_start.clicked.connect(self.start_control)
+        bottom.addWidget(self.btn_start)
+
+        lay.addLayout(bottom)
+        self.stack.addWidget(page)
+
+    def _on_card_clicked(self, card):
+        if card.track != 0:
+            self.selected[card.track - 1] = None
+            card.track = 0
+        elif self.selected[0] is None:
+            card.track = 1
+            self.selected[0] = card
+        elif self.selected[1] is None:
+            card.track = 2
+            self.selected[1] = card
+        else:
+            old = self.selected[0]
+            old.track = 0
+            old.refresh()
+            self.selected = [self.selected[1], card]
+            self.selected[0].track = 1
+            self.selected[0].refresh()
+            card.track = 2
+        card.refresh()
+        self._refresh_picker_status()
+
+    def _pick_random(self):
+        for c in self.song_cards:
+            c.track = 0
+            c.refresh()
+        self.selected = [None, None]
+        if len(self.song_cards) >= 2:
+            picks = random.sample(self.song_cards, 2)
+            for i, c in enumerate(picks):
+                c.track = i + 1
+                self.selected[i] = c
+                c.refresh()
+        self._refresh_picker_status()
+
+    def _refresh_picker_status(self):
+        n = sum(1 for s in self.selected if s is not None)
+        if n == 2:
+            self.status_label.setText("🎉  준비 완료!  시작 버튼을 눌러봐요!")
+        else:
+            self.status_label.setText(f"🎼  {n} / 2  골랐어요")
+        self.btn_start.setEnabled(n == 2)
+
+    # ---------- Page 2: Monitor ----------
+    def _build_monitor_page(self):
+        page = QtWidgets.QWidget()
+        lay = QtWidgets.QHBoxLayout(page)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(18)
+
+        # Left: video + message + stop
+        left = QtWidgets.QVBoxLayout()
+        left.setSpacing(12)
+
+        banner = QtWidgets.QLabel("🎶   지금  연주  중!   🎶")
+        banner.setObjectName("BigTitle")
+        banner.setAlignment(QtCore.Qt.AlignCenter)
+        left.addWidget(banner)
+
+        self.video_label = QtWidgets.QLabel()
+        self.video_label.setScaledContents(True)
+        self.video_label.setSizePolicy(
+            QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding
+        )
+        self.video_label.setStyleSheet(
+            "border-radius: 24px; background: #0A0F1E;"
+        )
+        left.addWidget(self.video_label, 1)
+
+        bottom = QtWidgets.QHBoxLayout()
+        bottom.setSpacing(12)
+        self.message_label = QtWidgets.QLabel("👋  양손을 카메라에 보여주세요!")
+        self.message_label.setObjectName("EncourageLabel")
+        bottom.addWidget(self.message_label, 1)
+
+        self.btn_stop = QtWidgets.QPushButton("🛑  그만하기")
+        self.btn_stop.setObjectName("BtnStop")
+        self.btn_stop.clicked.connect(self.stop_control)
+        bottom.addWidget(self.btn_stop)
+        left.addLayout(bottom)
+
+        lay.addLayout(left, 3)
+
+        # Right: gauges
+        right = QtWidgets.QVBoxLayout()
+        right.setSpacing(18)
+
+        vol_title = QtWidgets.QLabel("🔊   소리  크기")
+        vol_title.setObjectName("PanelTitle")
+        right.addWidget(vol_title)
+
+        vol_row = QtWidgets.QHBoxLayout()
+        vol_row.setSpacing(12)
+        self.gauge_vol1 = CircularGauge(
+            emoji="🐻", title="왼손 트랙", color="#4A90E2", max_value=2.0
+        )
+        self.gauge_vol2 = CircularGauge(
+            emoji="🐰", title="오른손 트랙", color="#F06292", max_value=2.0
+        )
+        vol_row.addWidget(self.gauge_vol1)
+        vol_row.addWidget(self.gauge_vol2)
+        right.addLayout(vol_row)
+
+        speed_title = QtWidgets.QLabel("🏃   빠르기")
+        speed_title.setObjectName("PanelTitle")
+        right.addWidget(speed_title)
+
+        self.speed_label = QtWidgets.QLabel("🐇   보통")
+        self.speed_label.setObjectName("SpeedBig")
+        self.speed_label.setAlignment(QtCore.Qt.AlignCenter)
+        right.addWidget(self.speed_label)
+
+        tip = QtWidgets.QLabel(
+            "💡  팁\n"
+            "• 엄지와 검지를 벌리면\n   소리가 커져요\n"
+            "• 양손을 멀리 벌리면\n   빨라져요"
+        )
+        tip.setObjectName("TipCard")
+        tip.setWordWrap(True)
+        right.addWidget(tip)
+
+        right.addStretch(1)
+
+        lay.addLayout(right, 1)
+        self.stack.addWidget(page)
+
+    def _rotate_message(self):
+        self.msg_idx = (self.msg_idx + 1) % len(ENCOURAGE_MESSAGES)
+        self.message_label.setText(ENCOURAGE_MESSAGES[self.msg_idx])
+
+    # ---------- Control ----------
     def start_control(self):
-        f1, f2 = self.edit1.text(), self.edit2.text()
-        if not f1 or not f2:
-            QtWidgets.QMessageBox.warning(self, "Warning", "Both files must be selected")
-            self.system_message.setText("두 개의 WAV 파일을 모두 선택하세요.")
+        if not all(self.selected):
             return
+        f1 = self.selected[0].path
+        f2 = self.selected[1].path
         sr1, a1 = core.load_mono(f1)
         sr2, a2 = core.load_mono(f2)
         if sr1 != sr2:
-            QtWidgets.QMessageBox.critical(self, "Error", "Sample rates differ")
-            self.system_message.setText("샘플레이트가 동일해야 합니다.")
+            QtWidgets.QMessageBox.warning(
+                self,
+                "앗!",
+                "이 두 노래는 같이 연주할 수 없어요.\n"
+                "다른 노래를 골라보세요! 🎵",
+            )
             return
 
         core.start_audio_stream(sr1, a1, a2)
@@ -373,53 +376,28 @@ class MainWindow(QtWidgets.QMainWindow):
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.start()
 
-        # Fade animation
-        self.fade_animation = QtCore.QPropertyAnimation(self.stack, b"windowOpacity")
-        self.fade_animation.setDuration(300)
-        self.fade_animation.setStartValue(1.0)
-        self.fade_animation.setEndValue(0.0)
-        self.fade_animation.setEasingCurve(QtCore.QEasingCurve.InOutQuad)
-        self.fade_animation.finished.connect(lambda: self._complete_page_transition(1))
-        self.fade_animation.start()
-
         self.session_sr = sr1
-        self.session_sr_label.setText(f"샘플레이트: {sr1} Hz")
-        self.system_message.setText("양손을 프레임 안에 두고 제스처를 시작하세요.")
-        self.current_session_active = True
+        self.stack.setCurrentIndex(1)
+        self.showMaximized()
+        self.session_active = True
         self.status_timer.start()
-        self.cam_status_label.setText("카메라: 초기화 중...")
+        self.encourage_timer.start()
+        self.msg_idx = 0
+        self.message_label.setText("👋  양손을 카메라에 보여주세요!")
 
     @QtCore.Slot(QtGui.QImage)
     def update_frame(self, qimg):
-        import time
-        pix = QtGui.QPixmap.fromImage(qimg)
-        self.video_label.setPixmap(pix)
+        self.video_label.setPixmap(QtGui.QPixmap.fromImage(qimg))
         now = time.time()
-        if self.frame_tick_start is None:
-            self.frame_tick_start = now
-            self.frame_counter = 0
-        self.frame_counter += 1
-        elapsed = now - self.frame_tick_start
+        if self.frame_tick is None:
+            self.frame_tick = now
+            self.frame_count = 0
+        self.frame_count += 1
+        elapsed = now - self.frame_tick
         if elapsed >= 1.0:
-            self.current_fps = self.frame_counter / elapsed
-            self.frame_tick_start = now
-            self.frame_counter = 0
-
-    def _complete_page_transition(self, page_index):
-        """Complete page transition and fade in"""
-        self.stack.setCurrentIndex(page_index)
-        if page_index == 1:
-            self.showMaximized()
-        else:
-            self.showNormal()
-
-        # Fade in
-        fade_in = QtCore.QPropertyAnimation(self.stack, b"windowOpacity")
-        fade_in.setDuration(300)
-        fade_in.setStartValue(0.0)
-        fade_in.setEndValue(1.0)
-        fade_in.setEasingCurve(QtCore.QEasingCurve.InOutQuad)
-        fade_in.start()
+            self.fps = self.frame_count / elapsed
+            self.frame_tick = now
+            self.frame_count = 0
 
     def stop_control(self):
         if self.video_thread:
@@ -427,124 +405,171 @@ class MainWindow(QtWidgets.QMainWindow):
             self.video_thread = None
         core.stop_audio_stream()
 
-        # Fade animation
-        self.fade_animation = QtCore.QPropertyAnimation(self.stack, b"windowOpacity")
-        self.fade_animation.setDuration(300)
-        self.fade_animation.setStartValue(1.0)
-        self.fade_animation.setEndValue(0.0)
-        self.fade_animation.setEasingCurve(QtCore.QEasingCurve.InOutQuad)
-        self.fade_animation.finished.connect(lambda: self._complete_page_transition(0))
-        self.fade_animation.start()
-
-        self.current_session_active = False
+        self.session_active = False
         self.status_timer.stop()
-        self.system_message.setText("세션이 종료되었습니다.")
-        self.cam_status_label.setText("카메라: 대기 중")
-        self.session_sr_label.setText("샘플레이트: -")
-
-        # Reset gauges
+        self.encourage_timer.stop()
+        self.stack.setCurrentIndex(0)
+        self.showNormal()
         self.gauge_vol1.setValue(0.0)
         self.gauge_vol2.setValue(0.0)
-        self.gauge_speed1.setValue(1.0)
-        self.gauge_speed2.setValue(1.0)
+        self.speed_label.setText("🐇   보통")
+        self.frame_tick = None
+        self.frame_count = 0
+        self.fps = 0.0
 
-        self.frame_tick_start = None
-        self.frame_counter = 0
-        self.current_fps = 0.0
-
-    def refresh_status_panel(self):
-        if not self.current_session_active:
+    def refresh_status(self):
+        if not self.session_active:
             return
-
-        # Use core module's getter function for thread-safe access
         state = core.get_audio_state()
+        self.gauge_vol1.setValue(state["volume1"])
+        self.gauge_vol2.setValue(state["volume2"])
+        avg = (state["speed1"] + state["speed2"]) / 2.0
+        if avg < 0.8:
+            self.speed_label.setText("🐢   천천히")
+        elif avg < 1.2:
+            self.speed_label.setText("🐇   보통")
+        elif avg < 1.6:
+            self.speed_label.setText("🏎️   빠르게")
+        else:
+            self.speed_label.setText("🚀   엄청 빨라!")
 
-        # Update gauges
-        self.gauge_vol1.setValue(state['volume1'])
-        self.gauge_vol2.setValue(state['volume2'])
-        self.gauge_speed1.setValue(state['speed1'])
-        self.gauge_speed2.setValue(state['speed2'])
-
-        # Update system info
-        self.cam_status_label.setText(f"카메라: {self.current_fps:.1f} FPS")
-        if self.session_sr:
-            self.session_sr_label.setText(f"샘플레이트: {self.session_sr} Hz")
-
+    # ---------- Theme ----------
     def apply_theme(self):
         self.setStyleSheet(
             """
             QMainWindow {
-                background-color: #0a0b14;
-                color: #e8eaed;
+                background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+                    stop:0 #FFE2EF, stop:0.5 #EADCFF, stop:1 #D6EEFF);
             }
             QWidget {
-                background-color: transparent;
-                color: #e8eaed;
-                font-size: 14px;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+                font-family: -apple-system, "Apple SD Gothic Neo",
+                    "Malgun Gothic", "Segoe UI", sans-serif;
+                color: #2E2757;
             }
-            QFrame#IntroCard, QFrame#FileCard, QFrame#StatusCard {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 #161825, stop:1 #12131f);
-                border: 1px solid #1f2332;
-                border-radius: 16px;
-                padding: 32px;
+            QLabel#BigTitle {
+                font-size: 42px;
+                font-weight: 900;
+                color: #5B3FFF;
+                padding: 6px 0;
+                letter-spacing: 1px;
             }
-            QLabel#IntroTitle, QLabel#StatusTitle {
-                font-size: 24px;
+            QLabel#SubTitle {
+                font-size: 22px;
                 font-weight: 600;
-                letter-spacing: -0.5px;
-                margin-bottom: 16px;
-                color: #ffffff;
+                color: #6D5FBB;
+                padding-bottom: 4px;
             }
-            QLabel {
+            QLabel#StatusLabel {
+                font-size: 22px;
+                font-weight: 700;
+                color: #4A3FAE;
+                padding: 10px 18px;
+                background: rgba(255,255,255,200);
+                border-radius: 18px;
+            }
+            QLabel#PanelTitle {
+                font-size: 22px;
+                font-weight: 800;
+                color: #5B3FFF;
+                padding: 6px 4px 2px 4px;
+            }
+            QLabel#SpeedBig {
+                font-size: 36px;
+                font-weight: 900;
+                color: #3A2F6B;
+                padding: 22px;
+                background: rgba(255,255,255,220);
+                border-radius: 22px;
+            }
+            QLabel#EncourageLabel {
+                font-size: 26px;
+                font-weight: 800;
+                color: #5B3FFF;
+                padding: 16px 22px;
+                background: rgba(255,255,255,225);
+                border-radius: 20px;
+            }
+            QLabel#TipCard {
+                font-size: 16px;
+                font-weight: 600;
+                color: #4A3FAE;
+                padding: 16px 18px;
+                background: rgba(255,255,255,210);
+                border-radius: 18px;
                 line-height: 1.6;
-                color: #b8bcc8;
             }
-            QLineEdit {
-                border: 1px solid #252937;
-                border-radius: 10px;
-                padding: 12px 16px;
-                background: #0f1119;
-                selection-background-color: #4a7dff;
-                color: #e8eaed;
-                font-size: 14px;
+            SongCard {
+                background: rgba(255,255,255,230);
+                border: 4px solid rgba(255,255,255,0);
+                border-radius: 24px;
+                font-size: 18px;
+                font-weight: 700;
+                color: #3A2F6B;
+                padding: 14px;
             }
-            QLineEdit:focus {
-                border-color: #4a7dff;
-                background: #12141d;
+            SongCard:hover {
+                border: 4px solid #B8A4FF;
+                background: #FFFFFF;
             }
-            QLineEdit:hover {
-                border-color: #2d3548;
+            SongCard[track="1"] {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #E3F0FF, stop:1 #BFD9FF);
+                border: 4px solid #4A90E2;
+                color: #15478B;
             }
-            QPushButton {
+            SongCard[track="2"] {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #FFE3EF, stop:1 #FFC2DA);
+                border: 4px solid #F06292;
+                color: #A3325C;
+            }
+            QPushButton#BtnStart {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #FFB067, stop:1 #FF5B9F);
+                color: white;
                 border: none;
-                border-radius: 10px;
-                padding: 12px 24px;
-                background-color: #4a7dff;
-                color: #ffffff;
-                font-weight: 600;
-                font-size: 14px;
-                letter-spacing: 0.3px;
+                border-radius: 26px;
+                padding: 18px 40px;
+                font-size: 24px;
+                font-weight: 900;
             }
-            QPushButton#btnStop {
-                background-color: #ff4757;
+            QPushButton#BtnStart:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #FFC080, stop:1 #FF7BAF);
             }
-            QPushButton:hover {
-                background-color: #5d8eff;
+            QPushButton#BtnStart:pressed {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #EE9555, stop:1 #EE4A8E);
             }
-            QPushButton#btnStop:hover {
-                background-color: #ff6b7a;
+            QPushButton#BtnStart:disabled {
+                background: #D6CFE8;
+                color: #9990B8;
             }
-            QPushButton:pressed {
-                background-color: #3d6ee6;
+            QPushButton#BtnRandom {
+                background: white;
+                color: #5B3FFF;
+                border: 3px solid #B8A4FF;
+                border-radius: 22px;
+                padding: 14px 26px;
+                font-size: 20px;
+                font-weight: 800;
             }
-            QPushButton#btnStop:pressed {
-                background-color: #e63946;
+            QPushButton#BtnRandom:hover {
+                background: #F2ECFF;
             }
-            QPushButton:disabled {
-                background-color: #1f2332;
-                color: #5a5f73;
+            QPushButton#BtnStop {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #FF7B9F, stop:1 #FF4A7F);
+                color: white;
+                border: none;
+                border-radius: 22px;
+                padding: 14px 28px;
+                font-size: 22px;
+                font-weight: 900;
+            }
+            QPushButton#BtnStop:hover {
+                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                    stop:0 #FF8FAF, stop:1 #FF6B9A);
             }
             """
         )

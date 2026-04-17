@@ -139,112 +139,126 @@ class VideoThread(QtCore.QThread):
         self.adaptive_max2 = 150.0
         self.adapt_decay = 0.002
 
+        # Floating bubble particles (spawn from fingertips when volume high)
+        self.particles = []
+        self._particle_rng = np.random.default_rng()
+        self._hue_phase = 0.0
+
+    def _rainbow_bgr(self, t):
+        """t in [0,1] → BGR color from HSV hue ring."""
+        hsv = np.uint8([[[int((t % 1.0) * 179), 220, 255]]])
+        bgr = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0][0]
+        return int(bgr[0]), int(bgr[1]), int(bgr[2])
+
+    def _spawn_particles(self, x, y, count, base_hue):
+        for _ in range(count):
+            angle = self._particle_rng.uniform(-np.pi, 0.0)  # upward
+            speed = self._particle_rng.uniform(1.6, 3.6)
+            drift = self._particle_rng.uniform(-1.2, 1.2)
+            self.particles.append({
+                "x": float(x) + self._particle_rng.uniform(-6, 6),
+                "y": float(y) + self._particle_rng.uniform(-4, 4),
+                "vx": float(np.cos(angle)) * drift,
+                "vy": -abs(float(np.sin(angle)) * speed) - 1.5,
+                "life": 1.0,
+                "size": int(self._particle_rng.integers(5, 11)),
+                "color": self._rainbow_bgr(base_hue + self._particle_rng.uniform(-0.08, 0.08)),
+            })
+
+    def _update_particles(self):
+        for p in self.particles:
+            p["x"] += p["vx"]
+            p["y"] += p["vy"]
+            p["vy"] += 0.06  # gentle slow-down
+            p["vx"] *= 0.99
+            p["life"] -= 0.018
+        self.particles = [p for p in self.particles if p["life"] > 0.0]
+        if len(self.particles) > 220:
+            self.particles = self.particles[-220:]
+
+    def _draw_particles(self, frame):
+        for p in self.particles:
+            alpha = max(0.0, min(1.0, p["life"]))
+            c = p["color"]
+            faded = (int(c[0] * alpha), int(c[1] * alpha), int(c[2] * alpha))
+            r = max(2, int(p["size"] * (0.5 + 0.5 * alpha)))
+            cv2.circle(frame, (int(p["x"]), int(p["y"])), r + 2, faded, 1, cv2.LINE_AA)
+            cv2.circle(frame, (int(p["x"]), int(p["y"])), r, faded, -1, cv2.LINE_AA)
+
+    def _draw_glow_dot(self, frame, x, y, color, radius=10):
+        """A fingertip dot with a soft halo."""
+        halo = tuple(int(c * 0.55) for c in color)
+        cv2.circle(frame, (x, y), radius + 8, halo, 2, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), radius + 4, color, 2, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), radius, (255, 255, 255), -1, cv2.LINE_AA)
+        cv2.circle(frame, (x, y), radius - 3, color, -1, cv2.LINE_AA)
+
     def draw_enhanced_overlay(self, frame, left, right, w, h, valid):
-        """Draw enhanced video overlay with gesture visualization"""
+        """Playful overlay: rainbow bubbles + glowy fingertips."""
+        # Always advance particles so they keep rising even if a hand drops out
+        self._hue_phase = (self._hue_phase + 0.008) % 1.0
+        self._update_particles()
+
         if not valid or len(left) < 9 or len(right) < 9:
+            self._draw_particles(frame)
             self._draw_warning_panel(frame, w, h)
             return
 
-        # Calculate coordinates
-        lx1, ly1 = int(left[4].x * w), int(left[4].y * h)  # Left thumb
-        lx2, ly2 = int(left[8].x * w), int(left[8].y * h)  # Left index
-        rx1, ry1 = int(right[4].x * w), int(right[4].y * h) # Right thumb
-        rx2, ry2 = int(right[8].x * w), int(right[8].y * h) # Right index
+        lx1, ly1 = int(left[4].x * w), int(left[4].y * h)
+        lx2, ly2 = int(left[8].x * w), int(left[8].y * h)
+        rx1, ry1 = int(right[4].x * w), int(right[4].y * h)
+        rx2, ry2 = int(right[8].x * w), int(right[8].y * h)
 
-        # Hand gesture lines (thick and smooth)
-        # Left hand thumb-index
-        cv2.line(frame, (lx1, ly1), (lx2, ly2), (74, 125, 255), 4, cv2.LINE_AA)
-        cv2.circle(frame, (lx1, ly1), 8, (74, 125, 255), -1, cv2.LINE_AA)
-        cv2.circle(frame, (lx2, ly2), 8, (74, 125, 255), -1, cv2.LINE_AA)
-
-        # Right hand thumb-index
-        cv2.line(frame, (rx1, ry1), (rx2, ry2), (162, 155, 254), 4, cv2.LINE_AA)
-        cv2.circle(frame, (rx1, ry1), 8, (162, 155, 254), -1, cv2.LINE_AA)
-        cv2.circle(frame, (rx2, ry2), 8, (162, 155, 254), -1, cv2.LINE_AA)
-
-        # Inter-hand connection lines (semi-transparent)
+        # Soft connection between hands
         overlay = frame.copy()
-        cv2.line(overlay, (lx1, ly1), (rx1, ry1), (100, 100, 100), 2, cv2.LINE_AA)
-        cv2.line(overlay, (lx2, ly2), (rx2, ry2), (100, 100, 100), 2, cv2.LINE_AA)
-        cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
+        cv2.line(overlay, (lx1, ly1), (rx1, ry1), (220, 200, 255), 2, cv2.LINE_AA)
+        cv2.line(overlay, (lx2, ly2), (rx2, ry2), (220, 200, 255), 2, cv2.LINE_AA)
+        cv2.addWeighted(overlay, 0.35, frame, 0.65, 0, frame)
 
-        # HUD panels (left/right split)
-        self._draw_hud_panels(frame, w, h)
+        # Thumb-index bars — thickness scales with volume
+        v1 = max(0.0, min(2.0, current_volume1))
+        v2 = max(0.0, min(2.0, current_volume2))
+        thick_l = 4 + int(v1 * 6)
+        thick_r = 4 + int(v2 * 6)
+        left_color = (255, 180, 120)   # BGR soft blue-sky
+        right_color = (170, 140, 255)  # BGR soft pink-purple
 
-        # Hand detection status indicator
-        self._draw_status_indicator(frame, w, h, True)
+        cv2.line(frame, (lx1, ly1), (lx2, ly2), left_color, thick_l, cv2.LINE_AA)
+        cv2.line(frame, (rx1, ry1), (rx2, ry2), right_color, thick_r, cv2.LINE_AA)
+
+        self._draw_glow_dot(frame, lx1, ly1, left_color, radius=10)
+        self._draw_glow_dot(frame, lx2, ly2, left_color, radius=10)
+        self._draw_glow_dot(frame, rx1, ry1, right_color, radius=10)
+        self._draw_glow_dot(frame, rx2, ry2, right_color, radius=10)
+
+        # Spawn bubbles from fingertips — rate scales with volume
+        spawn_l = int(v1 * 2.2)
+        spawn_r = int(v2 * 2.2)
+        if spawn_l > 0:
+            self._spawn_particles(lx2, ly2, spawn_l, self._hue_phase)
+            self._spawn_particles(lx1, ly1, max(1, spawn_l // 2), self._hue_phase + 0.1)
+        if spawn_r > 0:
+            self._spawn_particles(rx2, ry2, spawn_r, self._hue_phase + 0.5)
+            self._spawn_particles(rx1, ry1, max(1, spawn_r // 2), self._hue_phase + 0.6)
+
+        self._draw_particles(frame)
 
     def _draw_warning_panel(self, frame, w, h):
-        """Warning panel when hand detection fails"""
-        # Semi-transparent center panel
+        """Friendly, big 'show both hands' panel."""
         overlay = frame.copy()
-        panel_w, panel_h = 400, 120
-        panel_x = (w - panel_w) // 2
-        panel_y = (h - panel_h) // 2
-        cv2.rectangle(overlay, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h),
-                     (20, 20, 30), -1)
+        panel_w, panel_h = 520, 150
+        px = (w - panel_w) // 2
+        py = (h - panel_h) // 2
+        cv2.rectangle(overlay, (px, py), (px + panel_w, py + panel_h),
+                      (250, 240, 255), -1)
         cv2.addWeighted(overlay, 0.85, frame, 0.15, 0, frame)
+        cv2.rectangle(frame, (px, py), (px + panel_w, py + panel_h),
+                      (200, 140, 255), 3, cv2.LINE_AA)
 
-        # Border
-        cv2.rectangle(frame, (panel_x, panel_y), (panel_x + panel_w, panel_y + panel_h),
-                     (70, 70, 255), 2, cv2.LINE_AA)
-
-        # Warning text
-        text = "Both hands required"
-        text_korean = "양손을 카메라에 보여주세요"
-        cv2.putText(frame, text, (panel_x + 20, panel_y + 45),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (70, 70, 255), 2, cv2.LINE_AA)
-        cv2.putText(frame, text_korean, (panel_x + 20, panel_y + 85),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (200, 200, 200), 1, cv2.LINE_AA)
-
-        # Hand detection failure indicator
-        self._draw_status_indicator(frame, w, h, False)
-
-    def _draw_hud_panels(self, frame, w, h):
-        """Left/right HUD panels"""
-        # Left panel
-        self._draw_info_panel(frame, 20, 20, f"L: {current_volume1:.2f}",
-                             f"{current_speed1:.2f}x", (74, 125, 255))
-
-        # Right panel
-        self._draw_info_panel(frame, w - 180, 20, f"R: {current_volume2:.2f}",
-                             f"{current_speed2:.2f}x", (162, 155, 254))
-
-    def _draw_info_panel(self, frame, x, y, vol_text, speed_text, color):
-        """Individual info panel"""
-        # Semi-transparent background
-        overlay = frame.copy()
-        cv2.rectangle(overlay, (x, y), (x + 160, y + 90), (15, 17, 25), -1)
-        cv2.addWeighted(overlay, 0.9, frame, 0.1, 0, frame)
-
-        # Border
-        cv2.rectangle(frame, (x, y), (x + 160, y + 90), (31, 35, 50), 2, cv2.LINE_AA)
-
-        # Volume text
-        cv2.putText(frame, "Volume", (x + 10, y + 30),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (184, 188, 200), 1, cv2.LINE_AA)
-        cv2.putText(frame, vol_text, (x + 10, y + 55),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2, cv2.LINE_AA)
-
-        # Speed text
-        cv2.putText(frame, speed_text, (x + 10, y + 80),
-                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (184, 188, 200), 1, cv2.LINE_AA)
-
-    def _draw_status_indicator(self, frame, w, h, is_active):
-        """Hand detection status indicator"""
-        # Top-right circular indicator
-        center_x, center_y = w - 30, 30
-        radius = 10
-
-        if is_active:
-            color = (38, 222, 129)  # Green
-            cv2.circle(frame, (center_x, center_y), radius, color, -1, cv2.LINE_AA)
-            cv2.circle(frame, (center_x, center_y), radius + 3, color, 1, cv2.LINE_AA)
-        else:
-            color = (255, 71, 87)  # Red
-            cv2.circle(frame, (center_x, center_y), radius, color, -1, cv2.LINE_AA)
-            # Blinking effect with outer ring
-            cv2.circle(frame, (center_x, center_y), radius + 5, color, 2, cv2.LINE_AA)
+        cv2.putText(frame, "Show both hands!", (px + 30, py + 60),
+                    cv2.FONT_HERSHEY_DUPLEX, 1.1, (140, 80, 200), 2, cv2.LINE_AA)
+        cv2.putText(frame, "yangsoneul boyeojuseyo :)", (px + 30, py + 110),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (120, 100, 170), 1, cv2.LINE_AA)
 
     def run(self):
         global current_speed1, current_speed2, current_volume1, current_volume2
