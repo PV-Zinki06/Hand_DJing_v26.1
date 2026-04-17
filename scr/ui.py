@@ -599,22 +599,24 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._update_score_ui()
                 self.mission_label.setText("✨ PERFECT! 미션 성공! ✨")
                 self.mission_label.setStyleSheet("color: #FFFFFF; font-weight: 900; background: #FF2A6D; padding: 14px; border-radius: 12px; font-size: 20px;")
-                self.current_mission = None
+                self.current_mission = {"type": "WAITING"}
                 
                 # Core 이벤트 트리거
                 try:
                     core.trigger_perfect_effect()
                 except: pass
                 
-                QtCore.QTimer.singleShot(1500, self._pick_new_mission)
-            elif elapsed > 8.0:
+                QtCore.QTimer.singleShot(2500, self._pick_new_mission)
+            elif elapsed > 10.0:
                 # 미션 실패/시간초과
                 if self.combo > 0:
-                    self.mission_label.setText("💦 미션 실패... 콤보 초기화!")
+                    self.mission_label.setText("💦 10초 초과! 미션 실패... 콤보 초기화!")
                     self.combo = 0
                     self._update_score_ui()
-                self.current_mission = None
-                QtCore.QTimer.singleShot(1000, self._pick_new_mission)
+                else:
+                    self.mission_label.setText("💦 10초 초과! 미션 실패...")
+                self.current_mission = {"type": "WAITING"}
+                QtCore.QTimer.singleShot(2500, self._pick_new_mission)
         
 
 
