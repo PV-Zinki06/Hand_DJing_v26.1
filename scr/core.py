@@ -2,7 +2,9 @@
 ConMusic Core Engine - Audio & Video Processing Logic
 
 This module handles all core functionality:
-- Audio loading, streaming, and mixing
+- Audio loading, streaming, and mixing (Free-DJ and Rhythm modes)
+- A song clock that reports what the player is *hearing* right now
+- Short sound effects mixed directly in the audio callback
 - Hand gesture detection and tracking
 - Gesture-to-parameter mapping (volume/speed control)
 """
@@ -16,14 +18,19 @@ import time
 import numpy as np
 import sounddevice as sd
 import scipy.io.wavfile as wav
+from scipy import signal
 import cv2
 import mediapipe as mp
 from PySide6 import QtCore, QtGui
 
+SCR_DIR = os.path.dirname(os.path.abspath(__file__))
+MODEL_PATH = os.path.join(SCR_DIR, "hand_landmarker.task")
+
 # --- Global State Variables ---
 current_speed1 = current_speed2 = 1.0
 current_volume1 = current_volume2 = 1.0
-current_valid = False
+current_valid = False      # both hands visible
+current_hands = 0          # number of hands visible (0/1/2)
 smoothed_speed1 = smoothed_speed2 = 1.0
 smoothed_volume1 = smoothed_volume2 = 1.0
 alpha_speed = 0.1
@@ -32,12 +39,22 @@ playback_pos_f1 = playback_pos_f2 = 0.0
 lock = threading.Lock()
 audio_stream = None
 
+# Song clock (Rhythm mode): song position `pos_sec` will reach the speakers at
+# monotonic time `heard_at`.
+_clock = {"pos_sec": 0.0, "heard_at": 0.0, "valid": False}
+_song_finished = False
+_sfx_bank = {}
+_sfx_voices = []
+
 
 # --- Audio Processing Functions ---
 def load_mono(path):
     """Load WAV file and convert to mono float32 normalized to [-1, 1]"""
     sr, data = wav.read(path)
-    data = data.astype(np.float32) / np.iinfo(data.dtype).max
+    if np.issubdtype(data.dtype, np.integer):
+        data = data.astype(np.float32) / np.iinfo(data.dtype).max
+    else:
+        data = data.astype(np.float32)
     if data.ndim > 1:
         data = data.mean(axis=1, keepdims=True)
     else:
@@ -45,45 +62,87 @@ def load_mono(path):
     return sr, data
 
 
-def start_audio_stream(sr, audio1, audio2):
-    """Start real-time audio streaming with variable speed/volume mixing"""
-    global audio_stream, playback_pos_f1, playback_pos_f2
-    stop_audio_stream()
-    playback_pos_f1 = playback_pos_f2 = 0.0
+def resample_to(data, sr_from, sr_to):
+    """Resample a (n, 1) mono array so two songs with different rates can be mixed."""
+    if sr_from == sr_to:
+        return data
+    g = np.gcd(int(sr_from), int(sr_to))
+    out = signal.resample_poly(data[:, 0], int(sr_to) // g, int(sr_from) // g)
+    return out.astype(np.float32).reshape(-1, 1)
 
-    def make_callback(out_sr):
-        sr_ratio = float(sr) / float(out_sr)
 
-        def callback(outdata, frames, time_info, status):
-            global playback_pos_f1, playback_pos_f2
-            with lock:
-                s1 = max(current_speed1, 0.01) * sr_ratio
-                s2 = max(current_speed2, 0.01) * sr_ratio
-                v1 = current_volume1
-                v2 = current_volume2
+def muffle(data, sr, cutoff=450.0):
+    """Low-passed copy of a track ('underwater' sound used when the groove drops)."""
+    sos = signal.butter(4, cutoff, btype="low", fs=sr, output="sos")
+    out = signal.sosfilt(sos, data[:, 0]).astype(np.float32)
+    return (out * 1.15).reshape(-1, 1)
 
-            # Position progression (speed control → playback position interpolation)
-            pos1 = np.mod(playback_pos_f1 + np.arange(frames) * s1, len(audio1))
-            pos2 = np.mod(playback_pos_f2 + np.arange(frames) * s2, len(audio2))
 
-            idx01 = pos1.astype(np.int64)
-            frac1 = pos1 - idx01
-            idx11 = (idx01 + 1) % len(audio1)
-            idx02 = pos2.astype(np.int64)
-            frac2 = pos2 - idx02
-            idx12 = (idx02 + 1) % len(audio2)
+def _make_sfx(out_sr):
+    def tone(freqs, dur, decay, amp):
+        t = np.arange(int(out_sr * dur)) / out_sr
+        env = np.exp(-t / decay)
+        env[: int(out_sr * 0.002)] *= np.linspace(0, 1, int(out_sr * 0.002))
+        y = sum(np.sin(2 * np.pi * f * t) / (k + 1) for k, f in enumerate(freqs))
+        return (amp * env * y).astype(np.float32)
 
-            b1 = (1 - frac1)[:, None] * audio1[idx01] + frac1[:, None] * audio1[idx11]
-            b2 = (1 - frac2)[:, None] * audio2[idx02] + frac2[:, None] * audio2[idx12]
-            mixed = b1 * v1 + b2 * v2
+    def seq(parts, gap):
+        step = int(out_sr * gap)
+        total = step * (len(parts) - 1) + max(len(p) for p in parts)
+        out = np.zeros(total, dtype=np.float32)
+        for i, p in enumerate(parts):
+            out[i * step: i * step + len(p)] += p
+        return out
 
-            # Clipping for safety (broadcasts mono (frames, 1) to mono/stereo outdata)
-            outdata[:] = np.clip(mixed, -1.0, 1.0)
+    return {
+        "hit": tone([1400, 2800], 0.06, 0.015, 0.30),
+        "perfect": tone([1760, 2640, 3520], 0.10, 0.025, 0.30),
+        "combo": seq([tone([f, f * 2], 0.12, 0.04, 0.25) for f in (1046, 1318, 1568, 2093)], 0.06),
+        "start": seq([tone([880, 1760], 0.15, 0.05, 0.25), tone([1318, 2636], 0.25, 0.08, 0.25)], 0.12),
+    }
 
-            playback_pos_f1 = (pos1[-1] + s1) % len(audio1)
-            playback_pos_f2 = (pos2[-1] + s2) % len(audio2)
 
-        return callback
+def play_sfx(name):
+    """Queue a short sound effect; mixed in the audio callback (low latency)."""
+    buf = _sfx_bank.get(name)
+    if buf is None:
+        return
+    with lock:
+        if len(_sfx_voices) < 8:
+            _sfx_voices.append([buf, 0])
+
+
+def _mix_sfx(frames):
+    """Pop the next `frames` samples of all active SFX voices (callback thread)."""
+    out = None
+    with lock:
+        alive = []
+        for v in _sfx_voices:
+            buf, off = v
+            chunk = buf[off: off + frames]
+            if out is None:
+                out = np.zeros(frames, dtype=np.float32)
+            out[: len(chunk)] += chunk
+            v[1] = off + frames
+            if v[1] < len(buf):
+                alive.append(v)
+        _sfx_voices[:] = alive
+    return out
+
+
+def _dac_delay(time_info, fallback):
+    try:
+        d = float(time_info.outputBufferDacTime - time_info.currentTime)
+        if 0.0 <= d < 0.5:
+            return d
+    except Exception:
+        pass
+    return fallback
+
+
+def _open_output_stream(sr, make_callback):
+    """Open an output stream, falling back across devices/rates (CoreAudio quirks)."""
+    global audio_stream
 
     # Refresh PortAudio device list so macOS CoreAudio device switches don't leave stale IDs (!obj)
     try:
@@ -93,15 +152,15 @@ def start_audio_stream(sr, audio1, audio2):
         pass
 
     candidates = [
-        (None, sr, 1, 1024),
-        (None, sr, 2, 1024),
+        (None, sr, 1, 512),
+        (None, sr, 2, 512),
     ]
     try:
         out_dev = sd.query_devices(kind='output')
         dev_sr = int(round(out_dev['default_samplerate']))
         dev_ch = max(1, min(2, int(out_dev['max_output_channels'])))
         candidates.extend([
-            (None, dev_sr, dev_ch, 1024),
+            (None, dev_sr, dev_ch, 512),
             (None, dev_sr, dev_ch, 0),
         ])
     except Exception:
@@ -125,14 +184,19 @@ def start_audio_stream(sr, audio1, audio2):
         seen.add(key)
         stream = None
         try:
+            _sfx_bank.clear()
+            _sfx_bank.update(_make_sfx(out_sr))
+            holder = {"latency": 0.05}
             stream = sd.OutputStream(
                 device=dev,
                 samplerate=out_sr,
                 blocksize=blocksize,
                 channels=ch,
                 dtype='float32',
-                callback=make_callback(out_sr),
+                latency='low',
+                callback=make_callback(out_sr, holder),
             )
+            holder["latency"] = float(stream.latency) if stream.latency else 0.05
             stream.start()
             audio_stream = stream
             return
@@ -147,6 +211,148 @@ def start_audio_stream(sr, audio1, audio2):
     raise last_err if last_err is not None else RuntimeError("No usable audio output device found.")
 
 
+def _ramp(prev, cur, frames):
+    if prev == cur:
+        return cur
+    return np.linspace(prev, cur, frames, endpoint=False, dtype=np.float32)
+
+
+def start_audio_stream(sr, audio1, audio2):
+    """Free-DJ mode: loop two tracks with gesture-controlled speed/volume."""
+    global playback_pos_f1, playback_pos_f2
+    stop_audio_stream()
+    playback_pos_f1 = playback_pos_f2 = 0.0
+    a1 = np.ascontiguousarray(audio1[:, 0])
+    a2 = np.ascontiguousarray(audio2[:, 0])
+    n1, n2 = len(a1), len(a2)
+
+    def make_callback(out_sr, holder):
+        sr_ratio = float(sr) / float(out_sr)
+        prev = [1.0, 1.0]
+
+        def callback(outdata, frames, time_info, status):
+            global playback_pos_f1, playback_pos_f2
+            with lock:
+                s1 = max(current_speed1, 0.01) * sr_ratio
+                s2 = max(current_speed2, 0.01) * sr_ratio
+                v1 = float(current_volume1)
+                v2 = float(current_volume2)
+
+            # Position progression (speed control → playback position interpolation)
+            ramp = np.arange(frames)
+            pos1 = np.mod(playback_pos_f1 + ramp * s1, n1)
+            pos2 = np.mod(playback_pos_f2 + ramp * s2, n2)
+
+            i1 = pos1.astype(np.int64)
+            f1 = pos1 - i1
+            i2 = pos2.astype(np.int64)
+            f2 = pos2 - i2
+            b1 = (1 - f1) * a1[i1] + f1 * a1[(i1 + 1) % n1]
+            b2 = (1 - f2) * a2[i2] + f2 * a2[(i2 + 1) % n2]
+
+            # Ramp volume across the block to avoid zipper noise
+            mixed = b1 * _ramp(prev[0], v1, frames) + b2 * _ramp(prev[1], v2, frames)
+            prev[0], prev[1] = v1, v2
+
+            sfx = _mix_sfx(frames)
+            if sfx is not None:
+                mixed = mixed + sfx
+
+            # Clipping for safety (broadcasts mono to mono/stereo outdata)
+            outdata[:] = np.clip(mixed, -1.0, 1.0)[:, None]
+
+            playback_pos_f1 = (pos1[-1] + s1) % n1
+            playback_pos_f2 = (pos2[-1] + s2) % n2
+
+        return callback
+
+    _open_output_stream(sr, make_callback)
+
+
+def start_rhythm_stream(sr, clean, muffled, lead_in=3.0, stop_at=None, fade=3.0):
+    """Rhythm mode: play one song once at 1.0x, cross-fading clean/muffled copies.
+
+    Volumes come from `set_mix()`. Playback starts `lead_in` seconds before
+    song time 0 (silence) so the countdown and first notes can approach.
+    """
+    global _song_finished
+    stop_audio_stream()
+    a1 = np.ascontiguousarray(clean[:, 0])
+    a2 = np.ascontiguousarray(muffled[:, 0])
+    n = min(len(a1), len(a2))
+    end = n - 2 if stop_at is None else min(n - 2, int(stop_at * sr))
+    fade_len = max(1.0, fade * sr)
+    state = {"pos": -lead_in * sr}
+    with lock:
+        _song_finished = False
+        _clock.update(pos_sec=-lead_in, heard_at=time.monotonic() + 0.1, valid=False)
+        _sfx_voices.clear()
+
+    def make_callback(out_sr, holder):
+        ratio = float(sr) / float(out_sr)
+        prev = [1.0, 0.0]
+
+        def callback(outdata, frames, time_info, status):
+            global _song_finished
+            with lock:
+                v1 = float(current_volume1)
+                v2 = float(current_volume2)
+
+            pos = state["pos"]
+            idx = pos + np.arange(frames) * ratio
+            fl = np.floor(idx)
+            ii = np.clip(fl.astype(np.int64), 0, n - 2)
+            fr = (idx - fl).astype(np.float32)
+            b1 = (1 - fr) * a1[ii] + fr * a1[ii + 1]
+            b2 = (1 - fr) * a2[ii] + fr * a2[ii + 1]
+            gain = ((idx >= 0) & (idx < end)) * np.clip((end - idx) / fade_len, 0.0, 1.0)
+
+            mixed = (b1 * _ramp(prev[0], v1, frames) + b2 * _ramp(prev[1], v2, frames)) * gain
+            prev[0], prev[1] = v1, v2
+            sfx = _mix_sfx(frames)
+            if sfx is not None:
+                mixed = mixed + sfx
+            outdata[:] = np.clip(mixed, -1.0, 1.0).astype(np.float32)[:, None]
+
+            heard_at = time.monotonic() + _dac_delay(time_info, holder["latency"])
+            state["pos"] = pos + frames * ratio
+            with lock:
+                _clock.update(pos_sec=pos / sr, heard_at=heard_at, valid=True)
+                if pos >= end:
+                    _song_finished = True
+
+        return callback
+
+    _open_output_stream(sr, make_callback)
+
+
+def set_mix(v1, v2):
+    """Rhythm mode: set clean/muffled volumes (callback ramps between blocks)."""
+    global current_volume1, current_volume2
+    with lock:
+        current_volume1 = float(v1)
+        current_volume2 = float(v2)
+
+
+def song_time_at(t_mono):
+    """Song time (seconds) the player hears at monotonic time `t_mono`."""
+    with lock:
+        pos, heard, valid = _clock["pos_sec"], _clock["heard_at"], _clock["valid"]
+    if not valid:
+        return pos
+    # Extrapolate from the last callback; clamp in case the stream stalled.
+    return pos + min(t_mono - heard, 0.25)
+
+
+def song_time():
+    return song_time_at(time.monotonic())
+
+
+def is_song_finished():
+    with lock:
+        return _song_finished
+
+
 def stop_audio_stream():
     """Stop and cleanup audio stream"""
     global audio_stream
@@ -154,6 +360,23 @@ def stop_audio_stream():
         audio_stream.stop()
         audio_stream.close()
         audio_stream = None
+    with lock:
+        _clock["valid"] = False
+        _sfx_voices.clear()
+
+
+def reset_gesture_state():
+    """Restore neutral speed/volume before a new session."""
+    global current_speed1, current_speed2, current_volume1, current_volume2
+    global smoothed_speed1, smoothed_speed2, smoothed_volume1, smoothed_volume2
+    global current_valid, current_hands
+    with lock:
+        current_speed1 = current_speed2 = 1.0
+        current_volume1 = current_volume2 = 1.0
+        smoothed_speed1 = smoothed_speed2 = 1.0
+        smoothed_volume1 = smoothed_volume2 = 1.0
+        current_valid = False
+        current_hands = 0
 
 
 def get_audio_state():
@@ -164,9 +387,9 @@ def get_audio_state():
             'volume2': current_volume2,
             'speed1': current_speed1,
             'speed2': current_speed2,
-            'valid': current_valid
+            'valid': current_valid,
+            'hands': current_hands,
         }
-
 
 
 # --- Game Triggers ---
@@ -196,6 +419,20 @@ def load_config():
     except Exception as e:
         print(f"config.json 읽기 실패 ({e}) — 기본 설정을 사용합니다.")
         return {}
+
+
+def save_config_value(key, value):
+    """Update one key in config.json, keeping the rest."""
+    cfg = load_config()
+    cfg[key] = value
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        return True
+    except Exception as e:
+        print(f"config.json 저장 실패: {e}")
+        return False
 
 
 def list_avfoundation_cameras():
@@ -284,34 +521,74 @@ def _get_builtin_camera_indices():
     return result if result else [0]
 
 
+def assign_hands(res, swap_labels=False):
+    """Return {"left": landmarks, "right": landmarks} (either may be missing).
+
+    Two hands: split by wrist x on the mirrored frame, so the hand on the
+    screen's left side always drives the cyan/left channel even if the
+    handedness classifier flickers. One hand: use MediaPipe's handedness label
+    (the frame is mirrored before inference, which is what the model expects),
+    falling back to screen side.
+    """
+    out = {}
+    if not res or not res.hand_landmarks:
+        return out
+    lms = [lm for lm in res.hand_landmarks if len(lm) >= 21]
+    if len(lms) >= 2:
+        a, b = sorted(lms[:2], key=lambda lm: lm[0].x)
+        out["left"], out["right"] = a, b
+    elif len(lms) == 1:
+        lm = lms[0]
+        side = None
+        try:
+            label = res.handedness[0][0].category_name.lower()
+            if label in ("left", "right"):
+                side = label
+                if swap_labels:
+                    side = "right" if side == "left" else "left"
+        except Exception:
+            pass
+        if side is None:
+            side = "left" if lm[0].x < 0.5 else "right"
+        out[side] = lm
+    return out
+
+
 # --- Video Processing Thread ---
 class VideoThread(QtCore.QThread):
-    frame_ready = QtCore.Signal(QtGui.QImage)
+    """Camera capture + MediaPipe inference.
 
-    def __init__(self, model_path):
+    mode="dj":     gesture → volume/speed globals, OpenCV overlay on the frame.
+    mode="rhythm": no gesture→audio mapping; emits `hands_ready` with
+                   normalized fingertip/landmark coords and the capture time,
+                   the Qt stage widget draws everything.
+    """
+    frame_ready = QtCore.Signal(QtGui.QImage)
+    hands_ready = QtCore.Signal(object)
+
+    def __init__(self, model_path=MODEL_PATH, mode="dj"):
         super().__init__()
         self.model_path = model_path
+        self.mode = mode
         self.running = False
         self.cap = None
         self._cam_index = None
+        self.landmarker = None
+        self._swap_labels = bool(load_config().get("swap_handedness", False))
 
+        # Floating bubble particles (spawn from fingertips when volume high)
+        self.particles = []
+        self._particle_rng = np.random.default_rng()
+        self._hue_phase = 0.0
+
+    def _create_landmarker(self):
         BaseOptions = mp.tasks.BaseOptions
         opts = mp.tasks.vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=self.model_path),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=2
         )
-        self.landmarker = mp.tasks.vision.HandLandmarker.create_from_options(opts)
-
-        # Adaptive volume max tracking
-        self.adaptive_max1 = 150.0
-        self.adaptive_max2 = 150.0
-        self.adapt_decay = 0.002
-
-        # Floating bubble particles (spawn from fingertips when volume high)
-        self.particles = []
-        self._particle_rng = np.random.default_rng()
-        self._hue_phase = 0.0
+        return mp.tasks.vision.HandLandmarker.create_from_options(opts)
 
     def _open_working_camera(self):
         """Open camera configured in config.json (`camera_index`), or auto-select non-Continuity camera."""
@@ -465,93 +742,102 @@ class VideoThread(QtCore.QThread):
         if timer == 19:
             self._spawn_particles(w // 2, h // 2, 80, 0.8)
 
-    def draw_enhanced_overlay(self, frame, left, right, w, h, valid):
-        """Playful overlay: rainbow bubbles + glowy fingertips."""
+    def draw_enhanced_overlay(self, frame, hands, w, h):
+        """Neon overlay for whichever hands are visible (DJ mode)."""
         # Always advance particles so they keep rising even if a hand drops out
         self._hue_phase = (self._hue_phase + 0.008) % 1.0
         self._update_particles()
 
-        if not valid or len(left) < 9 or len(right) < 9:
-            self._draw_particles(frame)
-            self._draw_perfect_effect(frame, w, h)
-            self._draw_warning_panel(frame, w, h)
-            return
+        pts = {}
+        for side, lm in hands.items():
+            pts[side] = (
+                (int(lm[4].x * w), int(lm[4].y * h)),   # thumb tip
+                (int(lm[8].x * w), int(lm[8].y * h)),   # index tip
+            )
 
-        lx1, ly1 = int(left[4].x * w), int(left[4].y * h)
-        lx2, ly2 = int(left[8].x * w), int(left[8].y * h)
-        rx1, ry1 = int(right[4].x * w), int(right[4].y * h)
-        rx2, ry2 = int(right[8].x * w), int(right[8].y * h)
+        # Laser connections between the hands
+        if "left" in pts and "right" in pts:
+            overlay = frame.copy()
+            cv2.line(overlay, pts["left"][0], pts["right"][0], (255, 200, 100), 1, cv2.LINE_AA)
+            cv2.line(overlay, pts["left"][1], pts["right"][1], (255, 200, 100), 1, cv2.LINE_AA)
+            cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
 
-        # Laser connections
-        overlay = frame.copy()
-        cv2.line(overlay, (lx1, ly1), (rx1, ry1), (255, 200, 100), 1, cv2.LINE_AA) # faint sync line
-        cv2.line(overlay, (lx2, ly2), (rx2, ry2), (255, 200, 100), 1, cv2.LINE_AA)
-        cv2.addWeighted(overlay, 0.5, frame, 0.5, 0, frame)
+        styles = {
+            "left": (current_volume1, (255, 229, 0), 0.0),    # BGR Cyber Cyan
+            "right": (current_volume2, (109, 42, 255), 0.5),  # BGR Neon Pink
+        }
+        for side, (thumb, index) in pts.items():
+            vol, color, hue = styles[side]
+            v = max(0.0, min(2.0, float(vol)))
+            thick = 2 + int(v * 4)
+            cv2.line(frame, thumb, index, tuple(int(c * 0.5) for c in color), thick + 4, cv2.LINE_AA)
+            cv2.line(frame, thumb, index, color, thick, cv2.LINE_AA)
+            self._draw_glow_dot(frame, thumb[0], thumb[1], color, radius=10)
+            self._draw_glow_dot(frame, index[0], index[1], color, radius=10)
 
-        # Volume lines
-        v1 = max(0.0, min(2.0, current_volume1))
-        v2 = max(0.0, min(2.0, current_volume2))
-        thick_l = 2 + int(v1 * 4)
-        thick_r = 2 + int(v2 * 4)
-        left_color = (255, 229, 0)   # BGR Cyber Cyan
-        right_color = (109, 42, 255) # BGR Neon Pink
-
-        # Outer glow line
-        cv2.line(frame, (lx1, ly1), (lx2, ly2), tuple(int(c*0.5) for c in left_color), thick_l + 4, cv2.LINE_AA)
-        cv2.line(frame, (rx1, ry1), (rx2, ry2), tuple(int(c*0.5) for c in right_color), thick_r + 4, cv2.LINE_AA)
-
-        cv2.line(frame, (lx1, ly1), (lx2, ly2), left_color, thick_l, cv2.LINE_AA)
-        cv2.line(frame, (rx1, ry1), (rx2, ry2), right_color, thick_r, cv2.LINE_AA)
-
-        self._draw_glow_dot(frame, lx1, ly1, left_color, radius=10)
-        self._draw_glow_dot(frame, lx2, ly2, left_color, radius=10)
-        self._draw_glow_dot(frame, rx1, ry1, right_color, radius=10)
-        self._draw_glow_dot(frame, rx2, ry2, right_color, radius=10)
-
-        # Spawn bubbles from fingertips — rate scales with volume
-        spawn_l = int(v1 * 2.2)
-        spawn_r = int(v2 * 2.2)
-        if spawn_l > 0:
-            self._spawn_particles(lx2, ly2, spawn_l, self._hue_phase)
-            self._spawn_particles(lx1, ly1, max(1, spawn_l // 2), self._hue_phase + 0.1)
-        if spawn_r > 0:
-            self._spawn_particles(rx2, ry2, spawn_r, self._hue_phase + 0.5)
-            self._spawn_particles(rx1, ry1, max(1, spawn_r // 2), self._hue_phase + 0.6)
+            # Spawn sparks from fingertips — rate scales with volume
+            spawn = int(v * 2.2)
+            if spawn > 0:
+                self._spawn_particles(index[0], index[1], spawn, self._hue_phase + hue)
+                self._spawn_particles(thumb[0], thumb[1], max(1, spawn // 2), self._hue_phase + hue + 0.1)
 
         self._draw_particles(frame)
         self._draw_perfect_effect(frame, w, h)
 
-    def _draw_warning_panel(self, frame, w, h):
-        """Cyber HUD warning panel."""
-        overlay = frame.copy()
-        panel_w, panel_h = 440, 100
-        px = (w - panel_w) // 2
-        py = (h - panel_h) // 2
-        # Dark glass bg
-        cv2.rectangle(overlay, (px, py), (px + panel_w, py + panel_h), (20, 10, 25), -1)
-        cv2.addWeighted(overlay, 0.7, frame, 0.3, 0, frame)
-        
-        # Neon Border
-        cv2.rectangle(frame, (px, py), (px + panel_w, py + panel_h), (255, 42, 109), 2, cv2.LINE_AA)
-        
-        # Crosshair accents
-        cv2.line(frame, (px-10, py), (px+10, py), (0, 229, 255), 2)
-        cv2.line(frame, (px+panel_w-10, py+panel_h), (px+panel_w+10, py+panel_h), (0, 229, 255), 2)
-
-
-
-    def run(self):
+    def _update_dj_gestures(self, hands, w, h):
+        """Map visible hands to volume/speed globals with EMA smoothing."""
         global current_speed1, current_speed2, current_volume1, current_volume2
         global smoothed_speed1, smoothed_speed2, smoothed_volume1, smoothed_volume2
-        global current_valid
-
-        # Distance clip criteria (lower/upper bounds): prevent noise from too close/far
-        SPEED_MIN, SPEED_MAX = 50, 300
-        VOL_MIN, VOL_MAX = 20, 150  # VOL_MAX is initial reference (replaced by adaptive)
+        global current_valid, current_hands
 
         TARGET_MAX_VOLUME = 2.0     # Max gesture = volume 2.0
 
+        def palm(lm):
+            # Scale-invariant reference: wrist → middle-finger MCP
+            return max(10.0, float(np.hypot((lm[0].x - lm[9].x) * w, (lm[0].y - lm[9].y) * h)))
+
+        def pinch_volume(lm):
+            d = np.hypot((lm[8].x - lm[4].x) * w, (lm[8].y - lm[4].y) * h)
+            # Typical ratio: 0.2 (closed) ~ 1.0 (fully open)
+            return float(np.clip((d / palm(lm) - 0.2) / 0.8, 0.0, 1.0)) * TARGET_MAX_VOLUME
+
+        # A missing hand glides back to neutral instead of jumping
+        vol_target1 = pinch_volume(hands["left"]) if "left" in hands else 1.0
+        vol_target2 = pinch_volume(hands["right"]) if "right" in hands else 1.0
+
+        sp = 1.0
+        if "left" in hands and "right" in hands:
+            l, r = hands["left"], hands["right"]
+            avg_palm = (palm(l) + palm(r)) / 2.0
+            ds = np.hypot((r[4].x - l[4].x) * w, (r[4].y - l[4].y) * h)
+            # Typical ratio: hands close = 0.5, hands wide apart = 4.0
+            r_vel = np.clip((ds / avg_palm - 0.5) / 3.5, 0.0, 1.0)
+            sp = float(r_vel * 1.5 + 0.5)  # 0.5x ~ 2.0x
+
+        smoothed_speed1 = alpha_speed * sp + (1 - alpha_speed) * smoothed_speed1
+        smoothed_speed2 = alpha_speed * sp + (1 - alpha_speed) * smoothed_speed2
+        smoothed_volume1 = alpha_volume * vol_target1 + (1 - alpha_volume) * smoothed_volume1
+        smoothed_volume2 = alpha_volume * vol_target2 + (1 - alpha_volume) * smoothed_volume2
+
+        with lock:
+            current_speed1 = float(np.clip(smoothed_speed1, 0.05, 2.0))
+            current_speed2 = float(np.clip(smoothed_speed2, 0.05, 2.0))
+            current_volume1 = float(np.clip(smoothed_volume1, 0.0, TARGET_MAX_VOLUME))
+            current_volume2 = float(np.clip(smoothed_volume2, 0.0, TARGET_MAX_VOLUME))
+            current_valid = len(hands) == 2
+            current_hands = len(hands)
+
+    def run(self):
+        global current_valid, current_hands
+
         self.running = True
+        try:
+            self.landmarker = self._create_landmarker()
+        except Exception as e:
+            print(f"손 인식 모델 로드 실패: {e}")
+            self.running = False
+            return
+
         frame_count = 0
         fail_count = 0
         last_ts_ms = 0
@@ -564,6 +850,7 @@ class VideoThread(QtCore.QThread):
                 fail_count = 0
 
             ret, frame = self.cap.read()
+            t_cap = time.monotonic()
             if not ret or frame is None:
                 fail_count += 1
                 if fail_count >= 15:
@@ -576,8 +863,6 @@ class VideoThread(QtCore.QThread):
             fail_count = 0
 
             frame_count += 1
-            if frame_count % 100 == 0:
-                print(f"프레임 #{frame_count} 처리 중... 크기: {frame.shape if frame is not None else 'None'}")
             frame = cv2.flip(frame, 1)
             h, w, _ = frame.shape
 
@@ -590,74 +875,22 @@ class VideoThread(QtCore.QThread):
             except Exception:
                 res = None
 
-            valid = False
-            left_hand = None
-            right_hand = None
+            hands = assign_hands(res, self._swap_labels)
 
-            if res and len(res.hand_landmarks) == 2:
-                left_hand, right_hand = sorted(res.hand_landmarks, key=lambda lm: lm[0].x)
-                if len(left_hand) >= 9 and len(right_hand) >= 9:
-                    # Calculate coordinates
-                    lx1, ly1 = int(left_hand[4].x * w), int(left_hand[4].y * h)  # Left thumb
-                    lx2, ly2 = int(left_hand[8].x * w), int(left_hand[8].y * h)  # Left index
-                    rx1, ry1 = int(right_hand[4].x * w), int(right_hand[4].y * h) # Right thumb
-                    rx2, ry2 = int(right_hand[8].x * w), int(right_hand[8].y * h) # Right index
-
-                    # For scale-invariant gesture, measure palm size
-                    palm_l = np.linalg.norm([left_hand[0].x*w - left_hand[9].x*w, left_hand[0].y*h - left_hand[9].y*h])
-                    palm_r = np.linalg.norm([right_hand[0].x*w - right_hand[9].x*w, right_hand[0].y*h - right_hand[9].y*h])
-                    palm_l = max(palm_l, 10.0)
-                    palm_r = max(palm_r, 10.0)
-
-                    # For volume: ratio of thumb-index distance to palm size
-                    dv1_raw = np.linalg.norm([lx2 - lx1, ly2 - ly1])
-                    dv2_raw = np.linalg.norm([rx2 - rx1, ry2 - ry1])
-                    
-                    # Typical ratio: 0.2 (closed) ~ 1.0 (fully open)
-                    r_vol1 = np.clip((dv1_raw / palm_l - 0.2) / 0.8, 0.0, 1.0)
-                    r_vol2 = np.clip((dv2_raw / palm_r - 0.2) / 0.8, 0.0, 1.0)
-                    
-                    vol_target1 = r_vol1 * TARGET_MAX_VOLUME
-                    vol_target2 = r_vol2 * TARGET_MAX_VOLUME
-
-                    # For speed: ratio of inter-hand distance to average palm size
-                    avg_palm = (palm_l + palm_r) / 2.0
-                    ds1 = np.linalg.norm([rx1 - lx1, ry1 - ly1])
-                    if ds1 > 0:
-                        # Typical ratio: hands close = 0.5, hands wide apart = 4.0
-                        r_vel = np.clip((ds1 / avg_palm - 0.5) / 3.5, 0.0, 1.0)
-                        sp1 = sp2 = r_vel * 1.5 + 0.5  # 0.5x ~ 2.0x
-                    else:
-                        sp1 = sp2 = 1.0
-
-                    # Smoothing
-                    smoothed_speed1 = alpha_speed * sp1 + (1 - alpha_speed) * smoothed_speed1
-                    smoothed_speed2 = alpha_speed * sp2 + (1 - alpha_speed) * smoothed_speed2
-                    smoothed_volume1 = alpha_volume * vol_target1 + (1 - alpha_volume) * smoothed_volume1
-                    smoothed_volume2 = alpha_volume * vol_target2 + (1 - alpha_volume) * smoothed_volume2
-
-                    # Update shared variables
-                    with lock:
-                        current_speed1 = np.clip(smoothed_speed1, 0.05, 2.0)
-                        current_speed2 = np.clip(smoothed_speed2, 0.05, 2.0)
-                        current_volume1 = np.clip(smoothed_volume1, 0.0, TARGET_MAX_VOLUME)  # Max 2.0
-                        current_volume2 = np.clip(smoothed_volume2, 0.0, TARGET_MAX_VOLUME)  # Max 2.0
-                        current_valid = True
-
-                    valid = True
-
-            if not valid:
-                # Reset to defaults when hands not detected
+            if self.mode == "rhythm":
                 with lock:
-                    current_speed1 = current_speed2 = 1.0
-                    current_volume1 = current_volume2 = 1.0
-                    current_valid = False
-
-            # Draw enhanced overlay
-            if left_hand is None or right_hand is None:
-                left_hand = []
-                right_hand = []
-            self.draw_enhanced_overlay(frame, left_hand, right_hand, w, h, valid)
+                    current_valid = len(hands) == 2
+                    current_hands = len(hands)
+                payload = {"t": t_cap, "aspect": w / float(h)}
+                for side, lm in hands.items():
+                    payload[side] = {
+                        "tip": (lm[8].x, lm[8].y),
+                        "pts": [(p.x, p.y) for p in lm],
+                    }
+                self.hands_ready.emit(payload)
+            else:
+                self._update_dj_gestures(hands, w, h)
+                self.draw_enhanced_overlay(frame, hands, w, h)
 
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             h2, w2, ch = rgb.shape
@@ -668,6 +901,12 @@ class VideoThread(QtCore.QThread):
         if self.cap is not None:
             self.cap.release()
             self.cap = None
+        if self.landmarker is not None:
+            try:
+                self.landmarker.close()
+            except Exception:
+                pass
+            self.landmarker = None
 
     def stop(self):
         self.running = False
