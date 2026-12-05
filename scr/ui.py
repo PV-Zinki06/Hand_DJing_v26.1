@@ -474,7 +474,16 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             return
 
-        core.start_audio_stream(sr1, a1, a2)
+        try:
+            core.start_audio_stream(sr1, a1, a2)
+        except Exception as e:
+            QtWidgets.QMessageBox.warning(
+                self,
+                "오디오 오류",
+                "오디오 출력 장치를 열 수 없습니다.\n"
+                f"시스템 오디오 설정을 확인한 뒤 다시 시도해주세요.\n\n({e})",
+            )
+            return
         self.video_thread = core.VideoThread("scr/hand_landmarker.task")
         self.video_thread.frame_ready.connect(self.update_frame)
         self.video_thread.start()
