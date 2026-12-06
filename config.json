@@ -1,5 +1,10 @@
 {
   "camera_index": 0,
   "rhythm_stage_seconds": 40,
-  "dj_stage_seconds": 40
+  "dj_stage_seconds": 40,
+  "difficulty_songs": {
+    "easy": ["NMIXX - Soñar (Breaker)", "NMIXX - DASH", "NewJeans - Bubble Gum"],
+    "normal": ["Fall Out Boy - Immortals (from Big Hero 6)", "NewJeans - Supernatural", "KISS OF LIFE - Midas Touch"],
+    "hard": ["하츠투하츠 - Lemon Tang", "NMIXX - DICE", "아일릿 - Magnetic"]
+  }
 }

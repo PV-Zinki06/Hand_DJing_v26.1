@@ -51,7 +51,7 @@ The smoothing constants `ALPHA_SPEED=0.1` and `ALPHA_VOLUME=0.6` in `vision.py` 
 
 ### config.json keys
 
-`camera_index`, `swap_handedness`, `input_offset_ms`, `rhythm_stage_seconds` (0 = full song, otherwise snapped to the nearest bar line), `dj_stage_seconds`. All optional. Defaults are in `config.DEFAULTS`.
+`camera_index`, `swap_handedness`, `input_offset_ms`, `rhythm_stage_seconds` (0 = full song, otherwise snapped to the nearest bar line), `dj_stage_seconds`, `difficulty_songs` (Rhythm picker: `{"easy": [song names without extension], ...}`; a missing or empty difficulty shows every song). All optional. Defaults are in `config.DEFAULTS`.
 
 ## Sample assets
 

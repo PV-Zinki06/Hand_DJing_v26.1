@@ -13,6 +13,7 @@ import glob
 import os
 import random
 import time
+import unicodedata
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
@@ -58,10 +59,18 @@ DJ_TIPS = (
 
 
 def list_songs():
-    """WAVs in music/. Files named "Artist - Title.wav" win if there are any."""
-    songs = sorted(glob.glob(os.path.join(MUSIC_DIR, "*.wav")))
+    """Songs in music/ (WAV/MP3/...). Files named "Artist - Title" win if there are any."""
+    songs = sorted(
+        f for f in glob.glob(os.path.join(MUSIC_DIR, "*"))
+        if f.lower().endswith(audio.SONG_EXTENSIONS)
+    )
     named = [s for s in songs if " - " in os.path.basename(s)]
     return named or songs
+
+
+def _song_key(name):
+    """Comparable song name: macOS stores "ñ" decomposed (NFD), Windows composed (NFC)."""
+    return unicodedata.normalize("NFC", name).strip().casefold()
 
 
 def dj_mood_message(v1, v2, speed):
@@ -100,6 +109,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dj_stage_seconds = float(cfg["dj_stage_seconds"])
         self.rhythm_stage_seconds = float(cfg["rhythm_stage_seconds"])
         self.input_offset_ms = int(cfg["input_offset_ms"])
+        self.difficulty_songs = cfg["difficulty_songs"] if isinstance(cfg["difficulty_songs"], dict) else {}
 
         # Picker state
         self.mode = "rhythm"
@@ -207,18 +217,30 @@ class MainWindow(QtWidgets.QMainWindow):
         self.subtitle.setAlignment(QtCore.Qt.AlignCenter)
         lay.addWidget(self.subtitle)
 
-        # Song grid
+        # Song grid (cards are placed by _layout_cards, which hides songs the
+        # current difficulty doesn't offer)
+        # inside a scroll area so any number of songs fits without squashing cards.
         grid_host = QtWidgets.QWidget()
-        grid = QtWidgets.QGridLayout(grid_host)
-        grid.setSpacing(16)
+        grid_host.setObjectName("SongGrid")
+        self.song_grid = QtWidgets.QGridLayout(grid_host)
+        self.song_grid.setSpacing(16)
+        self.song_grid.setContentsMargins(0, 0, 6, 0)  # room for the scrollbar
+        for col in range(3):
+            self.song_grid.setColumnStretch(col, 1)  # equal columns, whatever the name length
         self.song_cards = []
-        cols = 3
         for i, path in enumerate(list_songs()):
             card = SongCard(path, SONG_EMOJIS[i % len(SONG_EMOJIS)])
             card.clicked.connect(lambda _=False, c=card: self._on_card_clicked(c))
-            grid.addWidget(card, i // cols, i % cols)
             self.song_cards.append(card)
-        lay.addWidget(grid_host, 1)
+        scroll = QtWidgets.QScrollArea()
+        scroll.setObjectName("SongScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll.setWidget(grid_host)
+        self.song_scroll = scroll
+        lay.addWidget(scroll, 1)
 
         # Bottom bar
         bottom = QtWidgets.QHBoxLayout()
@@ -265,8 +287,35 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_difficulty(self, key):
         self.difficulty = key
         self.diff_buttons[key].setChecked(True)
+        self._refresh_cards()
+
+    def _available_cards(self):
+        """Cards offered right now: per-difficulty list in Rhythm mode, all in DJ mode."""
+        if self.mode != "rhythm":
+            return list(self.song_cards)
+        names = self.difficulty_songs.get(self.difficulty) or []
+        wanted = {_song_key(n) for n in names}
+        cards = [c for c in self.song_cards if _song_key(c.name) in wanted]
+        return cards or list(self.song_cards)  # nothing configured/matched: show all
+
+    def _layout_cards(self):
+        """Re-fill the grid with only the available cards, packed from the top-left."""
+        available = self._available_cards()
+        for c in self.song_cards:
+            self.song_grid.removeWidget(c)
+            c.setVisible(c in available)
+        cols = 3
+        for i, c in enumerate(available):
+            self.song_grid.addWidget(c, i // cols, i % cols)
+        self.song_scroll.verticalScrollBar().setValue(0)
+        # A song that just got hidden can't stay selected.
+        for i, s in enumerate(self.selected):
+            if s is not None and s not in available:
+                s.track = 0
+                self.selected[i] = None
 
     def _refresh_cards(self):
+        self._layout_cards()
         for c in self.song_cards:
             c.refresh(rhythm=self.mode == "rhythm")
         self._refresh_picker_status()
@@ -300,8 +349,9 @@ class MainWindow(QtWidgets.QMainWindow):
             c.track = 0
         self.selected = [None, None]
         need = self._needed()
-        if len(self.song_cards) >= need:
-            for i, c in enumerate(random.sample(self.song_cards, need)):
+        available = self._available_cards()
+        if len(available) >= need:
+            for i, c in enumerate(random.sample(available, need)):
                 c.track = i + 1
                 self.selected[i] = c
         self._refresh_cards()

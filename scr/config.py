@@ -29,6 +29,10 @@ DEFAULTS = {
     "input_offset_ms": 0,
     "rhythm_stage_seconds": 90,   # 0 = full song
     "dj_stage_seconds": 90,
+    # Rhythm mode: song names (file name without extension) shown per difficulty,
+    # e.g. {"easy": ["NMIXX - DASH"], ...}. A difficulty that is missing or
+    # empty shows every song. Free-DJ mode always shows every song.
+    "difficulty_songs": {},
 }
 
 

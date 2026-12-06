@@ -90,6 +90,14 @@ class SongCard(QtWidgets.QPushButton):
         self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Expanding)
         self.refresh()
 
+    # Same size hint for every card, so the grid's equal column stretch gives
+    # equal columns instead of widening cards with long names.
+    def sizeHint(self):
+        return QtCore.QSize(200, 150)
+
+    def minimumSizeHint(self):
+        return QtCore.QSize(200, 150)
+
     def refresh(self, rhythm=False):
         if self.track and rhythm:
             badge = "  ✔ 선택"
@@ -97,7 +105,9 @@ class SongCard(QtWidgets.QPushButton):
             badge = f" [CH {self.track}]"
         else:
             badge = ""
-        self.setText(f"{self.emoji}\n{self.name}{badge}")
+        # "Artist - Title" on two lines so long names fit the card width.
+        label = self.name.replace(" - ", "\n", 1)
+        self.setText(f"{self.emoji}\n{label}{badge}")
         # The stylesheet colors cards by this dynamic property; re-polish to apply it.
         self.setProperty("track", str(self.track))
         self.style().unpolish(self)

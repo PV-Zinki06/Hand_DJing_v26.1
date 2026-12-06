@@ -24,7 +24,7 @@ Write-Host "Python 버전: $(& $venvPython --version)"
 
 # 2. 필요한 패키지 확인, 없으면 requirements.txt로 설치
 Write-Host "패키지 설치 상태를 확인합니다..."
-& $venvPython -c "import mediapipe, cv2, numpy, scipy, sounddevice, PySide6" 2>$null
+& $venvPython -c "import mediapipe, cv2, numpy, scipy, sounddevice, soundfile, PySide6" 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "일부 패키지가 없어 설치합니다. 처음 한 번은 몇 분 걸릴 수 있습니다..."
     & $venvPython -m pip install -r (Join-Path $PSScriptRoot "requirements.txt")

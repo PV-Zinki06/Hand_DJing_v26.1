@@ -31,7 +31,7 @@ echo "Python 버전: $("$VENV_PY" --version)"
 
 # 2. 필요한 패키지 확인, 없으면 설치
 echo "패키지 설치 상태를 확인합니다..."
-if ! "$VENV_PY" -c "import mediapipe, cv2, numpy, scipy, sounddevice, PySide6" 2>/dev/null; then
+if ! "$VENV_PY" -c "import mediapipe, cv2, numpy, scipy, sounddevice, soundfile, PySide6" 2>/dev/null; then
     echo "일부 패키지가 없어 설치합니다. 처음 한 번은 몇 분 걸릴 수 있습니다..."
     "$VENV_PY" -m pip install -r requirements.txt || {
         echo "❌ 패키지 설치에 실패했습니다. 위 오류 메시지를 확인해 주세요."

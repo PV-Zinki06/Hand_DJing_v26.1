@@ -270,4 +270,29 @@ QPushButton#BtnStop {
 QPushButton#BtnStop:hover {
     background: rgba(255, 42, 109, 0.1);
 }
+QScrollArea#SongScroll, QWidget#SongGrid {
+    background: transparent;
+    border: none;
+}
+QScrollArea#SongScroll QScrollBar:vertical {
+    background: rgba(255, 255, 255, 0.04);
+    width: 10px;
+    margin: 0;
+    border-radius: 5px;
+}
+QScrollArea#SongScroll QScrollBar::handle:vertical {
+    background: rgba(0, 229, 255, 0.45);
+    min-height: 40px;
+    border-radius: 5px;
+}
+QScrollArea#SongScroll QScrollBar::handle:vertical:hover {
+    background: #00E5FF;
+}
+QScrollArea#SongScroll QScrollBar::add-line:vertical,
+QScrollArea#SongScroll QScrollBar::sub-line:vertical,
+QScrollArea#SongScroll QScrollBar::add-page:vertical,
+QScrollArea#SongScroll QScrollBar::sub-page:vertical {
+    background: none;
+    height: 0;
+}
 """

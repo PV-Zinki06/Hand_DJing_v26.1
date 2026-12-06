@@ -19,11 +19,18 @@ import time
 import numpy as np
 import scipy.io.wavfile as wav
 import sounddevice as sd
+import soundfile as sf
 from scipy import signal
 
 MAX_VOLUME = 2.0
 MIN_SPEED, MAX_SPEED = 0.05, 2.0
 MAX_SFX_VOICES = 8
+
+# Formats the song picker lists. WAV is read by scipy, the rest by soundfile.
+SONG_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg")
+# Long files (e.g. 1-hour loops) are cut here so decoding stays fast and
+# memory stays small: a stage is at most a few minutes anyway.
+MAX_SONG_SECONDS = 600
 
 lock = threading.Lock()
 
@@ -44,12 +51,20 @@ _stream = None
 # Loading / processing
 # ---------------------------------------------------------------------------
 def load_mono(path):
-    """Load a WAV file as (sample_rate, float32 array of shape (n, 1)) in [-1, 1]."""
-    sr, data = wav.read(path)
-    if np.issubdtype(data.dtype, np.integer):
-        data = data.astype(np.float32) / np.iinfo(data.dtype).max
+    """Load a song file as (sample_rate, float32 array of shape (n, 1)) in [-1, 1].
+
+    WAV goes through scipy as before; MP3/FLAC/OGG through soundfile
+    (libsndfile ships in the wheel on macOS and Windows, no ffmpeg needed).
+    """
+    if path.lower().endswith(".wav"):
+        sr, data = wav.read(path)
+        if np.issubdtype(data.dtype, np.integer):
+            data = data.astype(np.float32) / np.iinfo(data.dtype).max
+        else:
+            data = data.astype(np.float32)
     else:
-        data = data.astype(np.float32)
+        sr = sf.info(path).samplerate
+        data, sr = sf.read(path, frames=int(sr * MAX_SONG_SECONDS), dtype="float32", always_2d=True)
     if data.ndim > 1:
         data = data.mean(axis=1, keepdims=True)
     else:
