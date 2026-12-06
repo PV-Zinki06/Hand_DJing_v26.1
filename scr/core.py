@@ -13,6 +13,7 @@ import ctypes
 import ctypes.util
 import json
 import os
+import sys
 import threading
 import time
 import numpy as np
@@ -521,6 +522,36 @@ def _get_builtin_camera_indices():
     return result if result else [0]
 
 
+IS_MAC = sys.platform == "darwin"
+IS_WINDOWS = sys.platform.startswith("win")
+WINDOWS_MAX_CAMERA_INDEX = 5  # probe indices 0..4 when auto-selecting on Windows
+
+
+def _camera_backends():
+    """OpenCV capture backends to try, in order, for this OS.
+
+    macOS: AVFoundation. Windows: DirectShow opens fast and works with most
+    USB/built-in webcams; Media Foundation is the fallback for cameras that
+    only expose MSMF. CAP_ANY last as a catch-all.
+    """
+    if IS_MAC:
+        return [("AVFoundation", cv2.CAP_AVFOUNDATION), ("기본", cv2.CAP_ANY)]
+    if IS_WINDOWS:
+        return [
+            ("DirectShow", cv2.CAP_DSHOW),
+            ("MediaFoundation", cv2.CAP_MSMF),
+            ("기본", cv2.CAP_ANY),
+        ]
+    return [("V4L2", cv2.CAP_V4L2), ("기본", cv2.CAP_ANY)]
+
+
+def _auto_camera_indices():
+    """Camera indices to try when config.json has no `camera_index`."""
+    if IS_MAC:
+        return _get_builtin_camera_indices()
+    return list(range(WINDOWS_MAX_CAMERA_INDEX if IS_WINDOWS else 3))
+
+
 def assign_hands(res, swap_labels=False):
     """Return {"left": landmarks, "right": landmarks} (either may be missing).
 
@@ -583,8 +614,12 @@ class VideoThread(QtCore.QThread):
 
     def _create_landmarker(self):
         BaseOptions = mp.tasks.BaseOptions
+        # Read the model in Python and hand MediaPipe the bytes: on Windows its
+        # native file loader cannot open paths with non-ASCII (e.g. Korean) characters.
+        with open(self.model_path, "rb") as f:
+            model_bytes = f.read()
         opts = mp.tasks.vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=self.model_path),
+            base_options=BaseOptions(model_asset_buffer=model_bytes),
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_hands=2
         )
@@ -599,58 +634,86 @@ class VideoThread(QtCore.QThread):
                 pass
             self.cap = None
 
-        cameras = list_avfoundation_cameras()
-        if cameras:
-            print("감지된 카메라 목록:")
-            for i, name, _model, dev_type in cameras:
-                print(f"  - index {i}: {name} ({dev_type})")
+        if IS_MAC:
+            cameras = list_avfoundation_cameras()
+            if cameras:
+                print("감지된 카메라 목록:")
+                for i, name, _model, dev_type in cameras:
+                    print(f"  - index {i}: {name} ({dev_type})")
 
         cfg = load_config()
         cfg_idx = cfg.get("camera_index")
         if isinstance(cfg_idx, int) and not isinstance(cfg_idx, bool) and cfg_idx >= 0:
-            indices = [cfg_idx]
             print(f"config.json 설정 카메라 사용: index={cfg_idx}")
+            if IS_MAC:
+                # macOS: strict, so an iPhone Continuity camera is never picked by accident.
+                indices = [cfg_idx]
+            else:
+                # Windows/Linux: try the configured index first, then fall back to the others.
+                indices = [cfg_idx] + [i for i in _auto_camera_indices() if i != cfg_idx]
         else:
-            indices = _get_builtin_camera_indices()
-            if self._cam_index in indices:
-                indices.remove(self._cam_index)
-                indices.insert(0, self._cam_index)
+            indices = _auto_camera_indices()
+        if self._cam_index in indices:
+            indices.remove(self._cam_index)
+            indices.insert(0, self._cam_index)
 
         for idx in indices:
-            if not self.running:
-                return False
-            cap = cv2.VideoCapture(idx, cv2.CAP_AVFOUNDATION)
-            if not cap.isOpened():
-                cap.release()
-                cap = cv2.VideoCapture(idx)
-            if not cap.isOpened():
-                cap.release()
-                continue
+            for backend_name, backend in _camera_backends():
+                if not self.running:
+                    return False
+                cap = self._try_open_camera(idx, backend)
+                if cap is None:
+                    continue
+                self.cap = cap
+                self._cam_index = idx
+                print(
+                    f"카메라 초기화 성공 (index={idx}, {backend_name}): "
+                    f"{cap.get(cv2.CAP_PROP_FRAME_WIDTH):.0f}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT):.0f}"
+                )
+                return True
 
+        print(
+            "카메라 초기화 실패: 사용할 수 있는 카메라를 찾지 못했습니다. "
+            f"(시도한 index: {indices})"
+        )
+        if IS_WINDOWS:
+            print(
+                "  - Windows 설정 > 개인 정보 및 보안 > 카메라 에서 "
+                "'데스크톱 앱이 카메라에 액세스하도록 허용'이 켜져 있는지 확인하세요.\n"
+                "  - Zoom/Teams/카메라 앱 등 다른 프로그램이 카메라를 쓰고 있으면 닫아 주세요.\n"
+                "  - 외장 카메라를 쓰려면 config.json 의 camera_index 를 1, 2 … 로 바꿔 보세요."
+            )
+        return False
+
+    def _try_open_camera(self, idx, backend):
+        """Open camera `idx` with `backend` and wait for a real frame; return the capture or None."""
+        cap = cv2.VideoCapture(idx, backend)
+        if not cap.isOpened():
+            cap.release()
+            return None
+
+        if IS_WINDOWS:
+            # Every set() on Windows rebuilds the capture graph (~1s each), and
+            # webcams already default to 640x480@30fps — only change what differs.
+            if (cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)) != (640, 480):
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+        else:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
             cap.set(cv2.CAP_PROP_FPS, 30)
 
-            # Allow warm-up frames for camera sensor startup
-            for _ in range(25):
-                if not self.running:
-                    cap.release()
-                    return False
-                ret, frame = cap.read()
-                if ret and frame is not None:
-                    self.cap = cap
-                    self._cam_index = idx
-                    print(
-                        f"카메라 초기화 성공 (index={idx}): "
-                        f"{cap.get(cv2.CAP_PROP_FRAME_WIDTH)}x{cap.get(cv2.CAP_PROP_FRAME_HEIGHT)}"
-                    )
-                    return True
-                time.sleep(0.05)
+        # Allow warm-up frames for camera sensor startup
+        for _ in range(25):
+            if not self.running:
+                break
+            ret, frame = cap.read()
+            if ret and frame is not None and frame.size > 0:
+                return cap
+            time.sleep(0.05)
 
-            cap.release()
-
-        print("카메라 초기화 실패: 지정된 카메라에서 프레임을 읽을 수 없습니다.")
-        return False
+        cap.release()
+        return None
 
     def _rainbow_bgr(self, t):
         """Return Cyberpunk neon colors (Cyan/Blue/Magenta/Purple) based on t."""

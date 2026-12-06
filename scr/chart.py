@@ -229,6 +229,26 @@ def load_or_analyze(path, audio, sr):
     return data
 
 
+def bar_starts(analysis):
+    """Times (s) of every bar's first beat (downbeat), assuming 4/4."""
+    beats = analysis.get("beats", [])
+    phase = int(analysis.get("downbeat_phase", 0))
+    return [t for i, t in enumerate(beats) if (i - phase) % 4 == 0]
+
+
+def snap_stage_end(analysis, target, duration, min_end=8.0):
+    """Move a stage end time to the nearest bar line so the song stops on a phrase.
+
+    Picks the downbeat closest to `target` (on a tie, the earlier one), only
+    among bars that fit inside the song and leave at least `min_end` seconds
+    of play. Falls back to `target` when no bar qualifies.
+    """
+    bars = [t for t in bar_starts(analysis) if min_end <= t <= duration]
+    if not bars:
+        return target
+    return min(bars, key=lambda t: (abs(t - target), t))
+
+
 # ---------------------------------------------------------------------------
 # Chart generation
 # ---------------------------------------------------------------------------

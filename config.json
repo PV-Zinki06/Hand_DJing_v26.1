@@ -1,3 +1,5 @@
 {
-  "camera_index": 0
+  "camera_index": 0,
+  "rhythm_stage_seconds": 40,
+  "dj_stage_seconds": 40
 }

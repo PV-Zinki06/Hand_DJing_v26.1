@@ -553,7 +553,12 @@ class LoaderThread(QtCore.QThread):
                 analysis = chart.load_or_analyze(path, audio[:, 0], sr)
                 duration = len(audio) / sr
                 stage = job["stage_seconds"]
-                stage_end = duration if stage <= 0 else min(duration, float(stage))
+                if stage <= 0 or stage >= duration:
+                    stage_end = duration  # full song: it already ends naturally
+                else:
+                    # End on the bar line closest to the configured time.
+                    stage_end = chart.snap_stage_end(analysis, float(stage), duration)
+                    print(f"스테이지 길이: 설정 {stage:.0f}초 → 마디 끝 {stage_end:.2f}초")
                 seed = zlib.crc32(os.path.basename(path).encode("utf-8"))
                 notes = chart.generate_notes(
                     analysis, job["difficulty"], start=2.0, end=stage_end - 3.5, seed=seed
