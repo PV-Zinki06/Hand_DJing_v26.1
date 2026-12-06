@@ -18,8 +18,8 @@ import os
 import numpy as np
 from scipy import signal
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CACHE_DIR = os.path.join(PROJECT_ROOT, ".chart_cache")
+from config import CACHE_DIR
+
 CACHE_VERSION = 3
 
 ANALYSIS_SR = 11025
